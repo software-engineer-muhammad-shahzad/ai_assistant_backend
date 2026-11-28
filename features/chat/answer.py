@@ -1,0 +1,377 @@
+"""Step 6: answer a question from the approved documents (RAG).
+
+stream_answer() is a generator of EVENTS (plain dicts). The /api/chat route
+sends each event to the browser as one line of JSON (newline-delimited JSON):
+
+    {"type": "scope",   "label": "Policies / SOPs / Regulations / Directives + My documents", "selection": {...}, "files": [...], "task": null,
+                 "suggestion": {"message": "Search only ...?", "sources": {...}} | null}
+                                               (exactly where the question is searched; first when a plan is given)
+    {"type": "table",   "title": "...", "columns": [...], "rows": [...]}   (future: records database)
+    {"type": "progress", "message": "Reading page 3 of 12..."}   (whole-document requests only)
+    {"type": "query",   "english": "...", "language": "urdu", "translation_ms": 1234}   (only for Urdu / mixed questions)
+    {"type": "sources", "sources": [{"file_name", "page", "similarity", "text"}, ...]}
+    {"type": "token",   "text": "..."}        (many, the answer word by word)
+    {"type": "final_answer", "text": "..."}    (only when the answer had suggestions written as normal text;
+                                                the text replaces the streamed answer)
+    {"type": "followups", "questions": [...]}  (only when the answer had suggestions)
+    {"type": "done"}                           (always the last event on success)
+    {"type": "error",   "message": "..."}      (last event when something failed)
+
+Order: query (when translated), sources, then tokens, then final_answer / followups (when any), then done.
+"""
+from __future__ import annotations
+
+import sys
+import time
+from collections.abc import Iterator
+
+from backend.core import llm
+from backend.core.config import settings
+from backend.features.chat import docqa, followups, records, sources as source_selection, translate
+from backend.core.embeddings import EmbeddingError
+from backend.features.search.selection import Selection, select_chunks
+
+HISTORY_MESSAGES = 6          # last messages of the conversation sent to the model
+MAX_HISTORY_CHARS = 1500      # per history message, so the prompt fits num_ctx
+SOURCE_PREVIEW_CHARS = 1200   # text shown when a source chip is expanded (a whole chunk,
+                              # so the reader can find the evidence for the answer)
+LLM_OPTIONS = {"temperature": 0.2, "num_ctx": 4096}
+THINKING_NUM_CTX = 8192       # a thinking model also needs room for its thinking
+
+
+def llm_options() -> dict:
+    """Model options. A thinking model gets a larger context window (otherwise the start of the
+    prompt, with the rules, would be cut off)."""
+    return {**LLM_OPTIONS, "num_ctx": THINKING_NUM_CTX} if llm.thinks() else dict(LLM_OPTIONS)
+
+NOT_FOUND = "I could not find this in the approved documents."
+
+SYSTEM_PROMPT = (
+    "You are a safety assistant for an organization. Answer ONLY from the provided "
+    "context. If the answer is not in the context, say you could not find it in the "
+    "approved documents. Be clear and practical. Use bullet points for steps. "
+    "Do not invent procedures, numbers or regulations."
+)
+
+
+KIND_NOT_FOUND_RULE = {
+    "single": ('The context is ONE document that the user selected ("{file}"). If the answer is not in the context, '
+               'reply with one short sentence that names what was asked: "This document does not mention <the topic>." '
+               "Never use knowledge from anywhere else."),
+    "selected": ('The context comes only from the documents the user selected. If the answer is not in the context, reply '
+                 'with one short sentence: "The selected documents do not mention <the topic>." '
+                 "Never use knowledge from anywhere else."),
+    "mine": ('The context comes only from the user\'s own uploaded documents. If the answer is not in the context, '
+             'reply with one short sentence: "Your uploaded documents do not mention <the topic>."'),
+    "knowledge": ('The context comes only from the organization\'s policies, SOPs, regulations and directives. If the answer is not '
+                  'in the context, reply with one short sentence: "The policies, SOPs, regulations and directives do not '
+                  'mention <the topic>."'),
+}
+
+
+def system_prompt(kind: str = "all", file_name: str | None = None) -> str:
+    """The rules for the model. For a narrowed selection the "not found" sentence names it."""
+    if kind not in KIND_NOT_FOUND_RULE:
+        return SYSTEM_PROMPT
+    base = SYSTEM_PROMPT.replace(
+        "If the answer is not in the context, say you could not find it in the approved documents. ", "")
+    return base + " " + KIND_NOT_FOUND_RULE[kind].format(file=file_name or "")
+
+
+ANSWER_IN_ENGLISH = (
+    " The user's question is not in English. Write your whole answer in English, "
+    "even though the question was asked in another language."
+)
+ANSWER_IN_QUESTION_LANGUAGE = (
+    " The user's question is not in English. Write your whole answer in the same language as the "
+    "question (Urdu in Urdu script if the question is in Urdu). Keep technical terms, acronyms, "
+    "numbers and document names in English."
+)
+
+
+def _clean_history(history: list[dict]) -> list[dict]:
+    """Keep the last messages, only valid roles, trimmed in length."""
+    cleaned = []
+    for item in history[-HISTORY_MESSAGES:]:
+        role = item.get("role")
+        content = str(item.get("content", "")).strip()
+        if role in ("user", "assistant") and content:
+            if role == "assistant":
+                content = followups.clean_message(content)    # the suggestions are never sent back
+            if content:
+                cleaned.append({"role": role, "content": content[:MAX_HISTORY_CHARS]})
+    return cleaned
+
+
+def build_messages(
+    question: str, chunks: list[dict], history: list[dict], english_query: str | None = None,
+    non_english: bool = False, kind: str = "all", file_name: str | None = None,
+) -> list[dict]:
+    """System message, recent history, then the question with labelled context.
+
+    For an Urdu / mixed question the English meaning is added to help the model, and the
+    system message says which language to answer in (ANSWER_LANGUAGE)."""
+    context = "\n\n".join(
+        f"[{i}] {c['file_name']}, page {c['page_number']}\n{c['chunk_text']}"
+        for i, c in enumerate(chunks, start=1)
+    )
+    user_message = f"Context:\n{context}\n\nQuestion: {question}"
+    system = system_prompt(kind, file_name)
+    if non_english:
+        if english_query:
+            user_message += f"\n(The same question in English: {english_query})"
+        system += (ANSWER_IN_QUESTION_LANGUAGE if settings.answer_language == "same_as_question"
+                   else ANSWER_IN_ENGLISH)
+    system += followups.instruction()
+    user_message += followups.reminder()
+    return [
+        {"role": "system", "content": system},
+        *_clean_history(history),
+        {"role": "user", "content": user_message},
+    ]
+
+
+def _source(chunk: dict) -> dict:
+    text = " ".join(chunk["chunk_text"].split())
+    if len(text) > SOURCE_PREVIEW_CHARS:
+        text = text[:SOURCE_PREVIEW_CHARS].rstrip() + "…"
+    return {
+        "doc_id": chunk.get("doc_id"),
+        "chunk_id": chunk.get("chunk_id"),
+        "file_name": chunk["file_name"],
+        "page": chunk["page_number"],
+        "similarity": chunk["similarity"],
+        "text": text,
+    }
+
+
+def _log(line: str) -> None:
+    """Print to the server terminal (never crash on characters the console cannot show)."""
+    encoding = sys.stdout.encoding or "utf-8"
+    print(line.encode(encoding, "replace").decode(encoding), flush=True)
+
+
+def _num(value, fmt: str, width: int) -> str:
+    return format(value, fmt).rjust(width) if value is not None else "-".rjust(width)
+
+
+def _rank(value) -> str:
+    return (f"#{value}" if value is not None else "-").ljust(3)
+
+
+def _log_selection(question: str, selection: Selection, tr: translate.Translation | None = None) -> None:
+    """Show in the terminal what was found, what was kept, and what is sent to the LLM."""
+    s = selection
+    _KW = ".3f" if settings.db_backend == "postgres" else ".1f"     # a keyword score: Oracle 0-100, PostgreSQL 0-1
+    _log("")
+    _log(f"[chat] question: {question[:120]}")
+    if tr is not None:
+        _log(f"[chat] language: {tr.language}")
+        if tr.language != "english":
+            if tr.english_query:
+                _log(f"[chat] English search query: {tr.english_query}  (translation took {tr.seconds:.2f} s)")
+                _log("[chat] searching with BOTH the original question and the English query (merged with RRF)")
+            else:
+                _log(f"[chat] translation failed ({tr.error}) after {tr.seconds:.2f} s: "
+                     "searching with the original question only")
+    _log(
+        f"[chat] mode: {s.mode} | {s.fetched} candidate(s) found (SEARCH_TOP_K={settings.search_top_k} per search)"
+        f" | best vector similarity {_num(s.best_vector, '.3f', 0)}"
+        f" | top keyword score {_num(s.top_keyword, _KW, 0)}"
+    )
+    if s.answers_because:
+        _log(
+            f"[chat] can answer because: {s.answers_because}"
+            f" (MIN_SIMILARITY {settings.min_similarity}, {settings.keyword_gate_name()} {settings.keyword_gate()})"
+        )
+        cut = f"vector similarity >= {s.cutoff:.3f} (best - RELATIVE_GAP {settings.relative_gap}, not below {settings.min_similarity})" \
+            if s.cutoff is not None else "no vector similarity"
+        _log(
+            f"[chat] keep: {cut} OR keyword top {settings.keyword_keep_top};"
+            f" plus the neighbour of the best; at most {settings.max_chunks} chunk(s)"
+        )
+    for i, r in enumerate(s.report, start=1):
+        label = " +" if r.get("extra") else f"{i:>2}"  # "+" = added by the neighbour rule
+        why = f" ({r['reason']})" if r.get("reason") else ""
+        _log(
+            f"[chat]  {label}. vec {_num(r['vector_similarity'], '.3f', 5)} {_rank(r['vector_rank'])}"
+            f" | kw {_num(r['keyword_score'], _KW, 5)} {_rank(r['keyword_rank'])}"
+            f" | rrf {_num(r['rrf_score'], '.5f', 7)}"
+            f" | {r['file_name']} | page {r['page_number']} | chunk {r['chunk_index']}"
+            f" | {r['decision']}{why}"
+        )
+    if s.chunks:
+        order = ", ".join(f"p.{c['page_number']}#{c['chunk_index']}" for c in s.chunks)
+        _log(f"[chat] -> sending {len(s.chunks)} chunk(s) to the LLM, in reading order: {order}")
+    else:
+        _log(
+            f"[chat] -> nothing passed (best vector similarity {_num(s.best_vector, '.3f', 0)}"
+            f" < {settings.min_similarity} and top keyword score {_num(s.top_keyword, _KW, 0)}"
+            f" < {settings.keyword_gate()}): the LLM will NOT be called"
+        )
+    t = s.timings
+    stages = " | ".join(
+        f"{name} {t[name]:.1f}" for name in ("embed", "vector", "keyword", "fill", "merge", "neighbour", "total")
+        if name in t
+    )
+    _log(f"[chat] timings (ms): {stages}")
+
+
+def _whole_document_source(doc: dict) -> dict:
+    return {"doc_id": doc["doc_id"], "chunk_id": None, "file_name": doc["file_name"], "page": None, "similarity": None,
+            "whole_document": True, "text": "The whole document was read to write this answer."}
+
+
+def stream_answer(
+    question: str, history: list[dict] | None = None, owner_user: str | None = None,
+    plan: source_selection.Plan | None = None,
+) -> Iterator[dict]:
+    """Search the documents the user selected ("Search in"), then stream the model's answer as events."""
+    question = question.strip()
+    asked_at = time.perf_counter()
+    announce = plan is not None          # the chat route always gives a plan; a plain call searches everything
+    plan = plan or source_selection.Plan()
+    if announce:
+        yield plan.event()
+    _log(f"[chat] searching in: {plan.label}" + (f" | task: {plan.task}" if plan.task else "")
+         + (" | records" if plan.records else "") + (f" | BLOCKED: {plan.blocked}" if plan.blocked else ""))
+
+    # A request that cannot be done (too many documents for a summary): say so, do not search.
+    if plan.blocked:
+        yield {"type": "sources", "sources": []}
+        yield {"type": "token", "text": plan.message}
+        yield {"type": "done"}
+        return
+
+    # The records database (Oracle 12c) is not connected yet. With documents selected too, the answer follows the note.
+    note = ""
+    if plan.records:
+        if not records.available() and not plan.has_documents:
+            yield {"type": "sources", "sources": []}
+            yield {"type": "token", "text": records.NOT_CONNECTED}
+            yield {"type": "done"}
+            return
+        if not records.available():
+            note = records.NOT_CONNECTED + "\n\n"
+        else:
+            table = records.query_catalog(question, owner_user or "")
+            if table:
+                yield {"type": "table", **table}
+            elif not plan.has_documents:
+                yield {"type": "sources", "sources": []}
+                yield {"type": "token", "text": "No query in the records catalog fits this question."}
+                yield {"type": "done"}
+                return
+    if note:
+        yield {"type": "token", "text": note}
+
+    # A whole-document request for the selected document(s): read all of each (in parts when it is long).
+    if plan.task:
+        yield {"type": "sources", "sources": [_whole_document_source(d) for d in plan.files]}
+        try:
+            for position, doc in enumerate(plan.files):
+                if len(plan.files) > 1:        # several documents: one part per document, with a heading
+                    yield {"type": "token", "text": ("\n\n" if position else "") + f"## {doc['file_name']}\n\n"}
+                for event in docqa.run(plan.task, doc["doc_id"], doc["file_name"], question):
+                    yield event
+            _log(f"[chat] whole-document {plan.task} finished after {time.perf_counter() - asked_at:.1f} s")
+            yield {"type": "done"}
+        except GeneratorExit:
+            _log(f"[chat] stopped by the user after {time.perf_counter() - asked_at:.1f} s")
+            raise
+        except Exception as exc:
+            yield {"type": "error", "message": f"The AI model '{settings.chat_model}' could not answer: {exc}"}
+        return
+
+    if not plan.has_documents:
+        yield {"type": "sources", "sources": []}
+        yield {"type": "done"}
+        return
+
+    # 0. An Urdu / mixed question gets an English search query (retrieval only).
+    #    English questions: no change and no extra model call.
+    tr = translate.prepare(question)
+    if tr.english_query:
+        yield {"type": "query", "english": tr.english_query, "language": tr.language,
+               "translation_ms": round(tr.seconds * 1000)}
+
+    # 1. Search and choose the chunks (needs Ollama for the embedding and Oracle
+    #    for the vectors). See backend/features/search/selection.py for the rules.
+    try:
+        selection = select_chunks(question, owner_user, tr.english_query, scope=plan.filter,
+                                  relaxed=plan.single_document)
+    except EmbeddingError as exc:
+        yield {"type": "error", "message": f"The AI service (Ollama) is not available: {exc}"}
+        return
+    except Exception as exc:
+        yield {"type": "error", "message": f"The database search failed: {exc}"}
+        return
+
+    # 2. Show in the terminal what was chosen, before anything goes to the LLM.
+    chunks = selection.chunks
+    _log_selection(question, selection, tr)
+    if not chunks:
+        # Do not call the LLM at all.
+        yield {"type": "sources", "sources": []}
+        yield {"type": "token", "text": plan.not_found}
+        yield {"type": "done"}
+        return
+
+    yield {"type": "sources", "sources": [_source(c) for c in chunks]}
+
+    # 3. Ask the chat model and stream its answer.
+    messages = build_messages(question, chunks, history or [], tr.english_query,
+                              non_english=tr.language != "english", kind=plan.kind,
+                              file_name=plan.files[0]["file_name"] if plan.single_document else None)
+    stream = None
+    block = followups.BlockFilter()      # hides the <followups> block from the user
+    llm_started = time.perf_counter()
+    first_word_at: float | None = None
+    _log(f"[chat] chat model: {settings.chat_model} | family: {llm.family()} | thinking: {llm.think_label()} "
+         "| waiting for the first answer word (the thinking is never shown or logged)")
+    try:
+        usage: dict = {}
+        stream = llm.chat_stream(messages, llm_options(), usage)     # yields the answer text only
+        for text in stream:
+            if first_word_at is None:
+                first_word_at = time.perf_counter()
+                _log(f"[chat] first answer word after {first_word_at - asked_at:.1f} s "
+                     f"(model thinking + prompt: {first_word_at - llm_started:.1f} s)")
+            visible = block.feed(text)
+            if visible:
+                yield {"type": "token", "text": visible}
+        finished_at = time.perf_counter()
+        _log(f"[chat] answer finished | model {settings.chat_model} | family {llm.family()} | thinking {llm.think_label()} "
+             f"| prompt tokens {usage.get('prompt_tokens', 'unknown')} "
+             f"| first word {(first_word_at or finished_at) - asked_at:.1f} s "
+             f"| total {finished_at - asked_at:.1f} s")
+        tail = block.finish()
+        if tail:
+            yield {"type": "token", "text": tail}
+        if followups.enabled():
+            # Suggestions written as normal text can only be recognised now. They are removed
+            # from the answer: the browser replaces the streamed text with the cleaned one.
+            clean, questions = followups.finalize(block, question)
+            if clean != block.text:
+                _log("[chat] suggestions found inside the answer text: removed from the answer")
+                yield {"type": "final_answer", "text": clean}
+            _log(f"[chat] follow-up suggestions: {questions if questions else 'none'}")
+            if questions:
+                yield {"type": "followups", "questions": questions}
+        yield {"type": "done"}
+    except GeneratorExit:
+        _log(f"[chat] stopped by the user after {time.perf_counter() - asked_at:.1f} s")
+        raise  # the browser stopped the answer
+    except Exception as exc:
+        yield {
+            "type": "error",
+            "message": f"The AI model '{settings.chat_model}' could not answer: {exc}",
+        }
+    finally:
+        # Closing the stream tells Ollama to stop generating (frees the CPU).
+        close = getattr(stream, "close", None)
+        if close:
+            try:
+                close()
+            except Exception:
+                pass

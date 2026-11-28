@@ -1,0 +1,23 @@
+# Secrets: never committed (backend/.env holds the database passwords and JWT_SECRET)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python: virtual environments and caches
+venv/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Private data (anchored with "/" so that source folders such as features/archives are not affected)
+/user_uploads/
+/knowledge_base/*
+!/knowledge_base/.gitkeep
+!/knowledge_base/README.md
+/archives/
+
+# Logs
+*.log

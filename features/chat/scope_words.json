@@ -1,0 +1,28 @@
+{
+  "_help": "Words that choose the search scope of a question (no model is used). Add words here; lower case; English phrases match whole words, Urdu phrases match anywhere. The most specific scope wins: this_doc, then my_uploads, then knowledge.",
+  "this_doc": [
+    "this document", "this file", "this report", "the attached", "attached file", "attached document",
+    "اس دستاویز", "اس فائل", "اس رپورٹ"
+  ],
+  "this_doc_weak": ["it", "its"],
+  "my_uploads": [
+    "my uploaded", "my uploads", "my upload", "my documents", "my files", "my own documents",
+    "documents i uploaded", "files i uploaded", "documents that i uploaded",
+    "میری اپلوڈ", "میری فائلیں", "میری دستاویزات"
+  ],
+  "knowledge": [
+    "knowledge base", "policy", "policies", "sop", "sops", "manual", "manuals", "handbook", "handbooks",
+    "پالیسی", "پالیسیاں", "ہینڈ بک"
+  ],
+  "whole_document": [
+    "summarize", "summarise", "summary", "summarization", "key points", "main points", "extract", "key facts",
+    "quote", "quotes", "exact quotes", "word for word",
+    "خلاصہ", "اہم نکات"
+  ],
+  "formats": {
+    "quotes": ["exact quote", "exact quotes", "quotes", "quote", "word for word", "اصل الفاظ"],
+    "key_facts": ["key facts", "extract", "facts", "اہم حقائق"],
+    "key_points": ["key points", "main points", "headings", "اہم نکات"],
+    "summary": ["summarize", "summarise", "summary", "summarization", "خلاصہ"]
+  }
+}
