@@ -169,10 +169,10 @@ def test_the_profile_is_public_and_holds_only_the_display_fields(anon):
     assert response.status_code == 200 and response.json() == PUBLIC          # exactly these fields, nothing else
 
 
-def test_the_profile_never_shows_what_env_changed(anon, monkeypatch):
+def test_the_feature_switches_are_the_effective_ones_and_nothing_else_changes(anon, monkeypatch):
     for name, value in (("records_enabled", True), ("max_upload_mb", 3), ("chat_keep_months", 9)):
-        monkeypatch.setattr(settings, name, value)
+        monkeypatch.setattr(settings, name, value)                            # as a line in backend/.env would
     body = anon.get("/api/profile")
-    assert body.json() == PUBLIC
+    assert body.json() == {**PUBLIC, "features": {"records_enabled": True}}   # the switch follows; limits never appear
     for secret in (settings.jwt_secret, settings.pg_database, str(settings.archive_dir), settings.user_uploads_dir):
         assert secret not in body.text
