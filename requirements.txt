@@ -14,6 +14,7 @@ python-multipart
 
 argon2-cffi
 pyjwt
+# phase 2: the Oracle 12c records database, read-only (features/chat/records.py)
 oracledb
 psycopg[binary]>=3.2
 psycopg-pool

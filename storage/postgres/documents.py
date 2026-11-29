@@ -1,15 +1,17 @@
 """PostgreSQL: the documents table and its chunks (saving, listing, deleting).
 
-The same behaviour and return shapes as backend/storage/oracle/documents.py. All times are naive UTC datetimes
-(see connection.py). Deleting a document deletes its chunks (ON DELETE CASCADE).
+All times are naive UTC datetimes (see connection.py). Deleting a document deletes its chunks (ON DELETE CASCADE).
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime
 
+import psycopg
 from pgvector import Vector
 
 from backend.storage.base import (LIST_COLUMNS, OWN_COLUMNS, DeletedDocument, DocumentStore, IngestStart)
+from backend.storage.errors import StorageFull
 from backend.storage.postgres.connection import transaction
 
 INSERT_BATCH = 200          # chunks per executemany call
@@ -19,6 +21,16 @@ MAX_ERROR_CHARS = 1000      # what is stored in documents.error_message
 def vector_of(values) -> Vector:
     """An embedding (array('f') or a list of floats) as a pgvector value."""
     return Vector([float(x) for x in values])
+
+
+@contextmanager
+def _storage_limit():
+    """A write that PostgreSQL refuses because the disk is full (SQLSTATE 53100) becomes StorageFull, with a message
+    for the user. The open transaction is rolled back by transaction()."""
+    try:
+        yield
+    except psycopg.errors.DiskFull as exc:
+        raise StorageFull() from exc
 
 
 def _clean(value):
@@ -62,7 +74,7 @@ class PostgresDocumentStore(DocumentStore):
                      origin="UPLOADS"):
         file_path, file_name, file_type, file_hash, owner_user = map(
             _clean, (file_path, file_name, file_type, file_hash, owner_user))
-        with transaction() as conn:
+        with _storage_limit(), transaction() as conn:
             cur = conn.cursor()
             existing = _find_existing(cur, file_path, source_type, owner_user)
             if any(h == file_hash and s == "READY" for _, h, s in existing):
@@ -81,7 +93,7 @@ class PostgresDocumentStore(DocumentStore):
                      expires_at, force) -> IngestStart:
         file_path, file_name, file_type, file_hash, owner_user = map(
             _clean, (file_path, file_name, file_type, file_hash, owner_user))
-        with transaction() as conn:
+        with _storage_limit(), transaction() as conn:
             cur = conn.cursor()
             existing = _find_existing(cur, file_path, source_type, owner_user)
             if not force and any(h == file_hash and s == "READY" for _, h, s in existing):
@@ -99,7 +111,7 @@ class PostgresDocumentStore(DocumentStore):
         return IngestStart(skipped=False, doc_id=doc_id)
 
     def finish_ingest(self, doc_id, page_count, chunks, vectors) -> None:
-        with transaction() as conn:                     # all chunks and READY in ONE commit
+        with _storage_limit(), transaction() as conn:                     # all chunks and READY in ONE commit
             cur = conn.cursor()
             _insert_chunks(cur, doc_id, chunks, vectors)
             cur.execute(

@@ -28,13 +28,6 @@ def corpus(index_text):
         assert index_text(name, text).status == "INDEXED"
 
 
-def oracle_sql(statement):
-    from backend.storage.oracle.connection import get_connection
-    with get_connection() as conn:
-        conn.cursor().execute(statement)
-        conn.commit()
-
-
 # ------------------------------------------------------------------ keyword query building
 
 @pytest.mark.parametrize("question,expected", [
@@ -52,14 +45,6 @@ def test_search_terms(question, expected):
 
 def test_search_terms_are_limited():
     assert len(keywords.search_terms(" ".join(f"word{i}" for i in range(100)))) == keywords.MAX_QUERY_TERMS == 24
-
-
-@pytest.mark.oracle26ai
-def test_the_keyword_query_cannot_be_broken_by_the_question():
-    assert build_text_query("what are the source of noise?") == "{source} ACCUM {noise}"
-    assert build_text_query("the of and") is None
-    query = build_text_query("what is NEAR AND OR WITHIN ( ) $ ? alarm")
-    assert query == "{near} ACCUM {within} ACCUM {alarm}"            # every word in braces: operators are plain text
 
 
 # ------------------------------------------------------------------ vector search
@@ -109,16 +94,16 @@ def test_keyword_search_handles_urdu_acronyms_and_odd_characters(corpus, index_t
     assert keyword_search("the of and", 5) == []                                            # nothing to search for
 
 
-@pytest.mark.oracle26ai
-def test_when_the_text_index_is_missing_the_vector_search_still_works(corpus):
-    oracle_sql("DROP INDEX pt_idx_chunks_text")
+def test_when_the_keyword_query_fails_the_vector_search_still_works(corpus, pg):
+    pg.sql("ALTER TABLE document_chunks RENAME COLUMN chunk_tsv TO chunk_tsv_hidden")       # the keyword query now fails
     try:
         assert keyword_search("ladders", 5) == []                                           # logged, not raised
         hybrid = search_by_mode("ladders inspected", 5, "hybrid")
         assert hybrid and hybrid[0]["file_name"] == "ladders.txt" and hybrid[0]["keyword_rank"] is None
+        assert hybrid[0]["vector_rank"] == 1
     finally:
-        from schema import TEXT_INDEX
-        oracle_sql(TEXT_INDEX)
+        pg.sql("ALTER TABLE document_chunks RENAME COLUMN chunk_tsv_hidden TO chunk_tsv")
+    assert keyword_search("ladders", 5)
 
 
 # ------------------------------------------------------------------ hybrid
@@ -339,7 +324,7 @@ def test_a_failing_english_search_falls_back_to_the_original(monkeypatch):
     assert len(selection.select_chunks("original", None, "english words").chunks) == 1
 
 
-# ------------------------------------------------------------------ selection on the real (scratch) data
+# ------------------------------------------------------------------ selection on indexed data
 
 def test_selection_on_indexed_documents(corpus):
     result = selection.select_chunks("how often are fire extinguishers inspected")

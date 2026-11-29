@@ -5,7 +5,7 @@ Every 24 hours (first run shortly after start-up):
   1. writes PERMISSION_EXPIRED to the audit log for each temporary permission that
      ended (once per grant),
   2. removes expired users' documents (database rows and files),
-  3. writes a STORAGE_WARNING audit event (once per day) when the database is above DB_STORAGE_WARN_PERCENT.
+  3. writes a STORAGE_WARNING audit event (once per day) when less than PG_DISK_WARN_FREE_PERCENT of the disk is free.
 Each step is separate: one failing does not stop the others.
 
 It NEVER deletes or archives chats or audit rows: those leave the database only when an administrator

@@ -1,8 +1,7 @@
 """PostgreSQL: vector search (pgvector, cosine) and keyword search (tsvector + websearch_to_tsquery) over the chunks.
 
-Same return shapes and the same allowed-document filter as backend/storage/oracle/chunks.py. The keyword rank is
-ts_rank_cd(..., 32) = rank / (rank + 1): a number between 0 and 1 (Oracle's SCORE was 0-100, so the gate for it is the
-separate setting PG_KEYWORD_MIN_RANK, see backend/.env.example).
+One allowed-document filter is applied to both searches. The keyword rank is ts_rank_cd(..., 32) = rank / (rank + 1):
+a number between 0 and 1 (the gate for it: PG_KEYWORD_MIN_RANK, see backend/.env.example).
 """
 from __future__ import annotations
 
@@ -63,7 +62,7 @@ def build_text_query(question: str) -> str | None:
     """The websearch_to_tsquery text for the question, or None if no usable word is left.
 
     The words (letters, digits, hyphens: see storage/keywords.py) are joined with `or`: a chunk that has any of them is a
-    candidate and the ones with more of the words rank higher (like Oracle's ACCUM). Stop words such as "or" and "and"
+    candidate and the ones with more of the words rank higher. Stop words such as "or" and "and"
     are removed from the words, so the keyword `or` is always ours. A code such as CAL-GD-2026-0457 stays ONE word
     (websearch_to_tsquery matches it as a phrase of its parts).
         "what are the source of noise?"  ->  source or noise

@@ -1,7 +1,6 @@
 """The PostgreSQL connection pool of the chatbot's own database (PG_HOST / PG_PORT / PG_DATABASE / PG_USER / PG_PASSWORD).
 
-* The pool is opened LAZILY, on the first use, and this module imports psycopg only then: in Oracle mode (DB_BACKEND=oracle)
-  psycopg is never needed.
+* The pool is opened LAZILY, on the first use (importing the application does not connect to the database).
 * Every connection gets pgvector registered (a vector column can be sent and read), the session time zone UTC, and a loader
   that returns `timestamptz` values as NAIVE UTC datetimes (what the rest of the application uses everywhere).
 * transaction() is the only way to get a connection: it commits when the block ends well and rolls back when it raises.

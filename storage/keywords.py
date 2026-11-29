@@ -1,7 +1,6 @@
 """Words of a question for the keyword search. No SQL, no database: every storage backend uses this.
 
-The Oracle backend turns the words into an Oracle Text query, a PostgreSQL backend would turn the same
-words into a to_tsquery() string.
+The storage layer turns the words into its keyword query (storage/postgres/chunks.py: websearch_to_tsquery).
 """
 from __future__ import annotations
 

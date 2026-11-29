@@ -4,7 +4,7 @@ The database work (vector search, keyword search) is done by the storage layer, 
 (backend/storage/). This file keeps the question handling and the Reciprocal Rank Fusion merge.
 
     search_chunks(...)    vector search only (cosine similarity on the embeddings)
-    keyword_search(...)   BM25-style keyword search (Oracle Text CONTAINS / SCORE today)
+    keyword_search(...)   keyword search (PostgreSQL full-text search with a rank)
     hybrid_search(...)    both, merged with Reciprocal Rank Fusion (RRF)
     search_by_mode(...)   one entry point: mode = "vector" | "keyword" | "hybrid"
 

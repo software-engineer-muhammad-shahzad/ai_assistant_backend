@@ -9,10 +9,12 @@ class DuplicateDepartment(Exception):
     """A department with this name already exists."""
 
 
-class StorageFull(Exception):
-    """The database refused to store more data because its size limit is reached
-    (Oracle Free: ORA-12954, 12 GB of user data). The message is meant for the user."""
+STORAGE_FULL_MESSAGE = "The database has no free disk space left. Contact the administrator."
 
-    def __init__(self, limit_gb: float):
-        super().__init__(
-            f"Database storage limit reached (Oracle Free {limit_gb:g} GB). Contact the administrator.")
+
+class StorageFull(Exception):
+    """The database refused to store more data because its disk is full (PostgreSQL SQLSTATE 53100, disk_full).
+    The message is meant for the user (frontend/lib/utils.ts recognises it)."""
+
+    def __init__(self):
+        super().__init__(STORAGE_FULL_MESSAGE)

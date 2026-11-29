@@ -1,11 +1,10 @@
 -- ============================================================================
 -- 02_permissions_audit.sql  -  USER_PERMISSIONS and AUDIT_LOG   (PostgreSQL 19)
 --
--- Oracle equivalent: the second half of 05_users_reset.sql
 -- Run as : safety_app (NOT postgres)      Database: safety_ai      Run after 01_departments_users.sql
 -- Safe to run again: every statement uses IF NOT EXISTS, nothing is dropped.
 -- AUDIT_LOG has no foreign keys on purpose: audit rows outlive what they describe.
--- AUDIT_LOG.details is jsonb (Oracle: CLOB with an IS JSON check; jsonb only holds valid JSON).
+-- AUDIT_LOG.details is jsonb (it only holds valid JSON).
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS user_permissions (

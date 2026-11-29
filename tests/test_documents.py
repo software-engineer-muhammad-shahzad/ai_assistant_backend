@@ -5,7 +5,6 @@ import time
 from datetime import timedelta
 from pathlib import Path
 
-import oracledb
 import pytest
 
 from backend.core.config import settings
@@ -13,9 +12,8 @@ from backend.core.timeutil import utcnow
 from backend.features.documents import uploads, user_files
 from backend.features.documents.ingestion import pipeline, worker
 from backend.storage import storage
-from backend.storage.oracle import documents as oracle_documents
 
-MESSAGE_FULL = "Database storage limit reached (Oracle Free 12 GB). Contact the administrator."
+MESSAGE_FULL = "The database has no free disk space left. Contact the administrator."
 TEXT = ("Ladders must be inspected before every use. Damaged ladders are reported to the supervisor "
         "and taken out of service at once. " * 12).encode()
 
@@ -179,48 +177,37 @@ def test_a_document_without_text_ends_as_failed_and_is_shown(admin_client, inlin
     assert listed["status"] == "FAILED" and "No text" in listed["error_message"]
 
 
-# ------------------------------------------------------------------ the database is full (Oracle Free 12 GB)
+# ------------------------------------------------------------------ the database is full (disk full, SQLSTATE 53100)
 
-def full_error(text="ORA-12954: The request exceeds the maximum allowed database size of 12 GB."):
-    return oracledb.DatabaseError(text)
+def refuse_inserts(pg, table: str, errcode: str = "disk_full", message: str = "could not extend file"):
+    """PostgreSQL itself refuses every new row of the table with this error (conftest removes the function again)."""
+    pg.sql("CREATE FUNCTION refuse_for_test() RETURNS trigger LANGUAGE plpgsql AS "
+           f"$$ BEGIN RAISE EXCEPTION '{message}' USING ERRCODE = '{errcode}'; END $$")
+    pg.sql(f"CREATE TRIGGER refuse_insert BEFORE INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION refuse_for_test()")
 
 
-@pytest.mark.oracle26ai
-@pytest.mark.parametrize("text", ["ORA-12954: The request exceeds the maximum allowed database size of 12 GB.",
-                                  "ORA-20000: Oracle Text error:\nDRG-50857: oracle error\nORA-12954: limit"])
-def test_ora_12954_marks_the_document_failed_with_a_clear_message(admin_client, inline_worker, db, monkeypatch, text):
-    monkeypatch.setattr(oracle_documents, "_insert_chunks", lambda *a, **k: (_ for _ in ()).throw(full_error(text)))
+def test_a_full_disk_marks_the_document_failed_with_a_clear_message(admin_client, inline_worker, db, pg):
+    refuse_inserts(pg, "document_chunks")
     admin_client.post("/api/documents/upload", files=files("big.txt"))
     row = db.documents()["big.txt"]
     assert row["status"] == "FAILED" and row["error_message"] == MESSAGE_FULL
-    assert db.count("document_chunks") == 0                                      # nothing half-saved
+    assert db.count("document_chunks") == 0                                          # nothing half-saved
     assert admin_client.get("/api/documents").json()[0]["error_message"] == MESSAGE_FULL
 
 
-@pytest.mark.oracle26ai
-def test_another_oracle_error_keeps_its_own_message(admin_client, inline_worker, db, monkeypatch):
-    monkeypatch.setattr(oracle_documents, "_insert_chunks", lambda *a, **k: (_ for _ in ()).throw(oracledb.DatabaseError("ORA-01653: unable to extend table")))
-    admin_client.post("/api/documents/upload", files=files("x.txt"))
-    assert db.documents()["x.txt"]["error_message"].startswith("DatabaseError: ORA-01653")
-
-
-@pytest.mark.oracle26ai
-def test_upload_is_rejected_at_once_when_even_the_first_row_does_not_fit(admin_client, user_client, inline_worker, monkeypatch):
-    monkeypatch.setattr(oracle_documents, "_insert_document", lambda *a, **k: (_ for _ in ()).throw(full_error()))
+def test_upload_is_rejected_at_once_when_even_the_first_row_does_not_fit(admin_client, user_client, inline_worker, db, pg):
+    refuse_inserts(pg, "documents")
     assert admin_client.post("/api/documents/upload", files=files("a.txt")).json()["rejected"][0]["reason"] == MESSAGE_FULL
     assert user_client.post("/api/my/documents", files=files("b.txt")).json()["rejected"][0]["reason"] == MESSAGE_FULL
+    assert db.count("documents") == 0
 
 
-def test_another_database_error_keeps_its_own_message(admin_client, inline_worker, db, monkeypatch):
-    import psycopg
-
-    from backend.storage.postgres import documents as postgres_documents
-    monkeypatch.setattr(postgres_documents, "_insert_chunks",
-                        lambda *a, **k: (_ for _ in ()).throw(psycopg.errors.DiskFull("could not extend file")))
+def test_another_database_error_keeps_its_own_message(admin_client, inline_worker, db, pg):
+    refuse_inserts(pg, "document_chunks", "program_limit_exceeded", "index row is too large")
     admin_client.post("/api/documents/upload", files=files("x.txt"))
     row = db.documents()["x.txt"]
-    assert row["status"] == "FAILED" and row["error_message"].startswith("DiskFull: could not extend file")
-    assert db.count("document_chunks") == 0                                          # nothing half-saved
+    assert row["status"] == "FAILED" and row["error_message"].startswith("ProgramLimitExceeded: index row is too large")
+    assert db.count("document_chunks") == 0
 
 
 # ------------------------------------------------------------------ users' own documents

@@ -1,6 +1,6 @@
 """Saved chats: the rules around the storage (who owns a chat, titles, what is kept, clean-up).
 
-All SQL is in the storage backend (storage/oracle/chats.py or storage/postgres/chats.py). A chat is only ever reached with the logged-in user's own id, so
+All SQL is in the storage layer (storage/postgres/chats.py). A chat is only ever reached with the logged-in user's own id, so
 another user's chat looks like one that does not exist (404)."""
 from __future__ import annotations
 

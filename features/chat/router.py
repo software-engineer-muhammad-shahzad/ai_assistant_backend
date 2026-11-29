@@ -19,7 +19,7 @@ Response: newline-delimited JSON (media type application/x-ndjson). Every line
 is one event: session, sources, token (many), followups (optional), then done, or error. See backend/features/chat/answer.py.
 
 The route is `async` only to be able to notice when the browser stops (Stop
-button / closed tab). The blocking work (Oracle, Ollama) runs in worker threads.
+button / closed tab). The blocking work (database, Ollama) runs in worker threads.
 """
 from __future__ import annotations
 

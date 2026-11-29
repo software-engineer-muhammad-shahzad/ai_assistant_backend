@@ -109,7 +109,7 @@ def ingest_file(
     except Exception as exc:
         # 7. Keep the row, mark it FAILED and store why.
         if isinstance(exc, StorageFull):
-            message = str(exc)      # "Database storage limit reached (Oracle Free 12 GB). Contact the administrator."
+            message = str(exc)      # the disk of the database is full: a message meant for the user
         else:
             message = f"{type(exc).__name__}: {exc}"
         if doc_id is not None:

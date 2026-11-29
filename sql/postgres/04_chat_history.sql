@@ -1,11 +1,10 @@
 -- ============================================================================
 -- 04_chat_history.sql  -  CHAT_SESSIONS and CHAT_MESSAGES   (PostgreSQL 19)
 --
--- Oracle equivalent: 07_chat_history.sql
 -- Run as : safety_app (NOT postgres)      Database: safety_ai      Run after 01_departments_users.sql
 -- Safe to run again: every statement uses IF NOT EXISTS, nothing is dropped.
--- The three source / follow-up columns are jsonb (Oracle: CLOB with IS JSON checks). Long texts are text (Oracle: CLOB).
--- Deleting a chat session deletes its messages (ON DELETE CASCADE), as in Oracle.
+-- The three source / follow-up columns are jsonb. Long texts are text.
+-- Deleting a chat session deletes its messages (ON DELETE CASCADE).
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS chat_sessions (

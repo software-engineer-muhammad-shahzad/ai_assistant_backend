@@ -1,6 +1,6 @@
 """PostgreSQL: temporary permission grants (user_permissions table). All times are naive UTC.
 
-The period rule (valid_until > valid_from) and the permission name are CHECK constraints of the table, as in Oracle."""
+The period rule (valid_until > valid_from) and the permission name are CHECK constraints of the table."""
 from __future__ import annotations
 
 from backend.storage.base import PermissionStore

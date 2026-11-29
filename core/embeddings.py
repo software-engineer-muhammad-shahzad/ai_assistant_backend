@@ -1,7 +1,7 @@
 """Step 2b: turn text into embedding vectors with the local Ollama model (bge-m3).
 
 Vectors are returned as array.array("f", ...) (32-bit floats) so they can be
-stored later in an Oracle VECTOR(1024, FLOAT32) column.
+stored later in a PostgreSQL vector(1024) column.
 """
 from __future__ import annotations
 

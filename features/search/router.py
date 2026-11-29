@@ -20,7 +20,7 @@ def search(
     q: str = Query(..., min_length=2, description="The question to search for"),
     k: int = Query(5, ge=1, le=20, description="How many results to return"),
     mode: Literal["vector", "keyword", "hybrid"] | None = Query(
-        None, description="vector, keyword (Oracle Text) or hybrid. Default: SEARCH_MODE from .env"
+        None, description="vector, keyword (full-text search) or hybrid. Default: SEARCH_MODE from .env"
     ),
 ) -> dict:
     """Search the indexed knowledge base (no answer is generated).

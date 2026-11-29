@@ -162,7 +162,7 @@ def _rank(value) -> str:
 def _log_selection(question: str, selection: Selection, tr: translate.Translation | None = None) -> None:
     """Show in the terminal what was found, what was kept, and what is sent to the LLM."""
     s = selection
-    _KW = ".3f" if settings.db_backend == "postgres" else ".1f"     # a keyword score: Oracle 0-100, PostgreSQL 0-1
+    _KW = ".3f"                                                     # a keyword score is a rank from 0 to 1
     _log("")
     _log(f"[chat] question: {question[:120]}")
     if tr is not None:
@@ -182,7 +182,7 @@ def _log_selection(question: str, selection: Selection, tr: translate.Translatio
     if s.answers_because:
         _log(
             f"[chat] can answer because: {s.answers_because}"
-            f" (MIN_SIMILARITY {settings.min_similarity}, {settings.keyword_gate_name()} {settings.keyword_gate()})"
+            f" (MIN_SIMILARITY {settings.min_similarity}, PG_KEYWORD_MIN_RANK {settings.pg_keyword_min_rank})"
         )
         cut = f"vector similarity >= {s.cutoff:.3f} (best - RELATIVE_GAP {settings.relative_gap}, not below {settings.min_similarity})" \
             if s.cutoff is not None else "no vector similarity"
@@ -207,7 +207,7 @@ def _log_selection(question: str, selection: Selection, tr: translate.Translatio
         _log(
             f"[chat] -> nothing passed (best vector similarity {_num(s.best_vector, '.3f', 0)}"
             f" < {settings.min_similarity} and top keyword score {_num(s.top_keyword, _KW, 0)}"
-            f" < {settings.keyword_gate()}): the LLM will NOT be called"
+            f" < {settings.pg_keyword_min_rank}): the LLM will NOT be called"
         )
     t = s.timings
     stages = " | ".join(
@@ -295,7 +295,7 @@ def stream_answer(
         yield {"type": "query", "english": tr.english_query, "language": tr.language,
                "translation_ms": round(tr.seconds * 1000)}
 
-    # 1. Search and choose the chunks (needs Ollama for the embedding and Oracle
+    # 1. Search and choose the chunks (needs Ollama for the embedding and PostgreSQL
     #    for the vectors). See backend/features/search/selection.py for the rules.
     try:
         selection = select_chunks(question, owner_user, tr.english_query, scope=plan.filter,

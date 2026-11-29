@@ -1,11 +1,9 @@
 -- ============================================================================
 -- 01_departments_users.sql  -  DEPARTMENTS and APP_USERS   (PostgreSQL 19)
 --
--- Oracle equivalent: the first half of 05_users_reset.sql
 -- Run as : safety_app (NOT postgres)      Database: safety_ai
 -- Safe to run again: every statement uses IF NOT EXISTS, nothing is dropped.
--- Times are timestamptz (the application writes UTC). Oracle NUMBER(1) flags are boolean here, so the
--- Oracle "CHECK (x IN (0, 1))" constraints are not needed (a boolean cannot hold anything else).
+-- Times are timestamptz (the application writes UTC). Flags are boolean.
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS departments (
@@ -44,5 +42,5 @@ CREATE TABLE IF NOT EXISTS app_users (
   CONSTRAINT fk_app_users_dept     FOREIGN KEY (department_id) REFERENCES departments (department_id)
 );
 
--- New in PostgreSQL: a foreign key column is not indexed automatically (the user list and the audit log filter by department).
+-- A foreign key column is not indexed automatically (the user list and the audit log filter by department).
 CREATE INDEX IF NOT EXISTS idx_app_users_dept ON app_users (department_id);

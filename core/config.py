@@ -10,16 +10,7 @@ load_dotenv(BACKEND_DIR / ".env")
 
 
 class Settings:
-    # Which database holds the chatbot's own data (documents, chunks, users, audit log): oracle | postgres.
-    # Both storage backends exist (backend/storage/oracle, backend/storage/postgres); see docs/postgres_migration.md.
-    db_backend: str = os.getenv("DB_BACKEND", "oracle").strip().lower()
-
-    # Oracle 26ai (the chatbot's own database)
-    oracle_user: str = os.getenv("ORACLE_USER", "safety_offline_db")
-    oracle_password: str = os.getenv("ORACLE_PASSWORD", "")
-    oracle_dsn: str = os.getenv("ORACLE_DSN", "localhost:1521/FREEPDB1")
-
-    # PostgreSQL + pgvector (used only when DB_BACKEND=postgres). The password has no default and is never printed or logged.
+    # The chatbot's own database: PostgreSQL + pgvector. The password has no default and is never printed or logged.
     pg_host: str = os.getenv("PG_HOST") or "localhost"
     pg_port: int = int(os.getenv("PG_PORT") or "5432")
     pg_database: str = os.getenv("PG_DATABASE") or "safety_ai"
@@ -27,7 +18,7 @@ class Settings:
     pg_password: str = os.getenv("PG_PASSWORD", "")
     pg_pool_min: int = int(os.getenv("PG_POOL_MIN") or "1")
     pg_pool_max: int = int(os.getenv("PG_POOL_MAX") or "10")
-    # PostgreSQL has no 12 GB limit: the Status page warns when the disk of the data directory has less than this % free.
+    # The Status page warns when the disk of the data directory has less than this % free.
     pg_disk_warn_free_percent: float = float(os.getenv("PG_DISK_WARN_FREE_PERCENT") or "15")
     # The PostgreSQL data folder, only needed when the server does not tell it (SHOW data_directory needs extra rights).
     pg_data_dir: str = os.getenv("PG_DATA_DIR", "").strip()
@@ -55,7 +46,7 @@ class Settings:
     relative_gap: float = float(os.getenv("RELATIVE_GAP", "0.06"))
     # At most this many chunks are sent to the chat model
     max_chunks: int = int(os.getenv("MAX_CHUNKS", "5"))
-    # How many chunks to fetch from Oracle before the filtering above
+    # How many chunks to fetch from the database before the filtering above
     # (used for the vector search AND for the keyword search)
     search_top_k: int = int(os.getenv("SEARCH_TOP_K", "20"))
 
@@ -66,20 +57,12 @@ class Settings:
     # same call as the answer). 0 = off, at most 5.
     followup_suggestions: int = int(os.getenv("FOLLOWUP_SUGGESTIONS") or "3")
 
-    # Oracle Free keeps at most 12 GB of user data. The Status page shows how much is used and warns
-    # the administrators when usage is above DB_STORAGE_WARN_PERCENT.
-    db_storage_limit_gb: float = float(os.getenv("DB_STORAGE_LIMIT_GB") or "12")
-    db_storage_warn_percent: float = float(os.getenv("DB_STORAGE_WARN_PERCENT") or "70")
-
-    # Hybrid search: "vector", "keyword" (Oracle Text) or "hybrid" (both, merged)
+    # Hybrid search: "vector", "keyword" (full-text search) or "hybrid" (both, merged)
     search_mode: str = os.getenv("SEARCH_MODE", "hybrid").strip().lower()
     # Reciprocal Rank Fusion constant: score = sum of 1 / (RRF_K + rank)
     rrf_k: int = int(os.getenv("RRF_K", "60"))
-    # A question is also answered when the top keyword hit scores at least this (0-100),
-    # even if the vector similarity is low (exact terms: acronyms, codes)
-    keyword_min_score: float = float(os.getenv("KEYWORD_MIN_SCORE", "30"))
-    # The same gate for PostgreSQL. Oracle's keyword SCORE is 0-100; PostgreSQL's ts_rank_cd(..., 32) is 0-1, so it needs its
-    # own number (used only when DB_BACKEND=postgres): see backend/.env.example.
+    # A question is also answered when the top keyword hit ranks at least this (0 to 1: PostgreSQL ts_rank_cd(..., 32)),
+    # even if the vector similarity is low (exact terms: acronyms, codes). See backend/.env.example.
     pg_keyword_min_rank: float = float(os.getenv("PG_KEYWORD_MIN_RANK") or "0.09")
     # The best N keyword hits are always kept, whatever their vector similarity
     keyword_keep_top: int = int(os.getenv("KEYWORD_KEEP_TOP", "2"))
@@ -192,14 +175,6 @@ class Settings:
     tts_max_chars: int = int(os.getenv("TTS_MAX_CHARS") or "3000")
 
 
-    def keyword_gate(self) -> float:
-        """The keyword score a chunk needs to let a question through when the vector search is not convinced."""
-        return self.pg_keyword_min_rank if self.db_backend == "postgres" else self.keyword_min_score
-
-    def keyword_gate_name(self) -> str:
-        return "PG_KEYWORD_MIN_RANK" if self.db_backend == "postgres" else "KEYWORD_MIN_SCORE"
-
-
 settings = Settings()
 
 MIN_JWT_SECRET_CHARS = 32
@@ -223,19 +198,6 @@ if settings.answer_language not in ANSWER_LANGUAGES:
     )
     settings.answer_language = "english"
 
-if settings.db_storage_limit_gb <= 0:
-    print("[config] DB_STORAGE_LIMIT_GB must be above 0; using 12.", flush=True)
-    settings.db_storage_limit_gb = 12.0
-if not 0 < settings.db_storage_warn_percent <= 100:
-    print("[config] DB_STORAGE_WARN_PERCENT must be above 0 and at most 100; using 70.", flush=True)
-    settings.db_storage_warn_percent = 70.0
-
-DB_BACKENDS = ("oracle", "postgres")
-if settings.db_backend not in DB_BACKENDS:
-    raise RuntimeError(
-        f"DB_BACKEND '{settings.db_backend}' is not supported (use one of: {', '.join(DB_BACKENDS)}). "
-        "See docs/postgres_migration.md."
-    )
 if not 1 <= settings.pg_port <= 65535:
     print("[config] PG_PORT must be between 1 and 65535; using 5432.", flush=True)
     settings.pg_port = 5432
@@ -248,9 +210,9 @@ if settings.pg_pool_max < settings.pg_pool_min:
 if not 0 < settings.pg_disk_warn_free_percent < 100:
     print("[config] PG_DISK_WARN_FREE_PERCENT must be above 0 and below 100; using 15.", flush=True)
     settings.pg_disk_warn_free_percent = 15.0
-if settings.db_backend == "postgres" and not settings.pg_password:
+if not settings.pg_password:
     # only the NAME of the setting is mentioned, never a value
-    raise RuntimeError("PG_PASSWORD is required when DB_BACKEND=postgres (set it in backend/.env).")
+    raise RuntimeError("PG_PASSWORD is required (set it in backend/.env).")
 
 if settings.chat_attachment_days < 1:
     print("[config] CHAT_ATTACHMENT_DAYS must be at least 1; using 5.", flush=True)

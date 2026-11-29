@@ -1,7 +1,7 @@
 """PostgreSQL: saved chats (chat_sessions + chat_messages). Times are naive UTC. Every read and change is limited to one
 user_id, so a user can never reach another user's chat.
 
-Same behaviour and return shapes as backend/storage/oracle/chats.py. used_sources, other_sources, followups and search_in
+used_sources, other_sources, followups and search_in
 are jsonb (psycopg returns them as Python lists / dicts). The archive delete runs in batches inside ONE transaction: a
 failure rolls everything back, so a month is never left half-deleted (the messages go with their chat: ON DELETE CASCADE)."""
 from __future__ import annotations

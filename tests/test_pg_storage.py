@@ -1,7 +1,7 @@
 """PostgreSQL storage, part 1: documents, chunks, ingestion and hybrid search.
 
-These tests run on a THROWAWAY PostgreSQL server (tests/pg_test_server.py) and are skipped when PG_TEST_PORT is not set.
-They never touch the real safety_ai database. Tests that need no server (the backend choice, the lazy import) always run."""
+These tests run on the throwaway PostgreSQL server (tests/pg_test_server.py, started by conftest.py). They never touch
+the real safety_ai database."""
 from __future__ import annotations
 
 import os
@@ -49,27 +49,17 @@ def names(rows):
 
 # ------------------------------------------------------------------ no server needed
 
-def test_the_backend_setting_selects_the_postgres_stores(monkeypatch):
+def test_the_storage_layer_builds_the_postgres_stores():
     from backend import storage as storage_module
     from backend.storage.postgres.chunks import PostgresChunkSearch
     from backend.storage.postgres.documents import PostgresDocumentStore
     from backend.storage.postgres.health import PostgresHealth
 
-    built = storage_module._build("postgres")                                         # no connection is made here
+    built = storage_module._build()                                                  # no connection is made here
     assert isinstance(built.documents, PostgresDocumentStore) and isinstance(built.chunks, PostgresChunkSearch)
     assert isinstance(built.health, PostgresHealth)
-    for name in ("users", "departments", "permissions", "audit", "chats", "monitor"):           # every store is real now
+    for name in ("users", "departments", "permissions", "audit", "chats", "monitor"):
         assert type(getattr(built, name)).__module__.startswith("backend.storage.postgres"), name
-    with pytest.raises(RuntimeError, match="not supported"):
-        storage_module._build("mysql")
-
-
-@pytest.mark.oracle26ai
-def test_oracle_mode_never_imports_psycopg():
-    code = "import backend.main, sys; print('psycopg' in sys.modules, 'pgvector' in sys.modules)"
-    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True,
-                         env={**os.environ, "DB_BACKEND": "oracle"}).stdout
-    assert out.strip().splitlines()[-1] == "False False"
 
 
 def test_the_pool_is_not_opened_until_it_is_used():
@@ -84,13 +74,6 @@ def test_keyword_words_of_a_question():
     assert build_text_query("CAL-GD-2026-0457") == "cal-gd-2026-0457"
     assert build_text_query("what is the") is None and build_text_query("?!") is None
     assert build_text_query("سماعت حفاظت") == "سماعت or حفاظت"
-
-
-def test_the_keyword_gate_follows_the_backend(monkeypatch):
-    monkeypatch.setattr(settings, "db_backend", "oracle")
-    assert settings.keyword_gate() == settings.keyword_min_score and settings.keyword_gate_name() == "KEYWORD_MIN_SCORE"
-    monkeypatch.setattr(settings, "db_backend", "postgres")
-    assert settings.keyword_gate() == settings.pg_keyword_min_rank == 0.09 and settings.keyword_gate_name() == "PG_KEYWORD_MIN_RANK"
 
 
 # ------------------------------------------------------------------ documents: the ingestion cycle
@@ -373,7 +356,6 @@ def hybrid(pg, monkeypatch):
     from backend.features.search import selection as selection_module
     storage_double = type("S", (), {"chunks": pg.chunks, "documents": pg.documents})()
     monkeypatch.setattr(search_module, "storage", lambda: storage_double)
-    monkeypatch.setattr(settings, "db_backend", "postgres")
     monkeypatch.setattr(settings, "pg_keyword_min_rank", 0.09)
     return SimpleNamespace(search=search_module, selection=selection_module)
 
@@ -427,3 +409,16 @@ def test_health_counts_follow_the_data(pg):
     assert pg.health.counts() == {"documents": 0, "chunks": 0}
     add(pg, "a.txt", ["one", "two", "three"])
     assert pg.health.counts() == {"documents": 1, "chunks": 3}
+
+
+def test_the_document_store_removes_nul_characters(pg):
+    """PostgreSQL refuses NUL characters; a damaged PDF can contain them, and the upload must still work."""
+    doc_id = pg.documents.begin_ingest("/x/a\x00.txt", "a\x00.txt", "txt", "h1", "KNOWLEDGE", None, None, False).doc_id
+    pg.documents.finish_ingest(doc_id, 1, [(1, "Wear\x00 a helmet\x00.")], [vec("helmet")])
+    assert pg.sql("SELECT d.file_name, d.file_path, c.chunk_text FROM documents d JOIN document_chunks c USING (doc_id)"
+                  ) == [("a.txt", "/x/a.txt", "Wear a helmet.")]
+    pg.documents.mark_failed(doc_id, "bad\x00 file")
+    assert pg.sql("SELECT error_message FROM documents")[0][0] == "bad file"
+    pg.documents.mark_pending("/x/b\x00.txt", "b\x00.txt", "txt", "h2", "KNOWLEDGE", None, None)
+    assert ("b.txt",) in pg.sql("SELECT file_name FROM documents")
+

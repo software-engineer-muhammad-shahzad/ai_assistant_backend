@@ -19,14 +19,12 @@ def health() -> dict[str, str]:
 
 @router.get("/health/db")
 def health_db(_: User = Depends(require_admin)) -> dict:
-    """ADMIN only. Checks the database connection (through the storage layer) and counts stored documents/chunks.
-    `backend` says which database is active (DB_BACKEND: oracle or postgres)."""
-    backend = settings.db_backend
+    """ADMIN only. Checks the database connection (through the storage layer) and counts stored documents/chunks."""
     try:
         counts = storage().health.counts()
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"{backend.capitalize()} error: {exc}")
-    return {"backend": backend, "database": "connected", "documents": counts["documents"], "chunks": counts["chunks"]}
+        raise HTTPException(status_code=503, detail=f"PostgreSQL error: {exc}")
+    return {"backend": "postgres", "database": "connected", "documents": counts["documents"], "chunks": counts["chunks"]}
 
 
 @router.get("/health/ollama")

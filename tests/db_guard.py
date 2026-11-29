@@ -1,12 +1,9 @@
 """Keeps the test suite away from the real databases. conftest.py calls install() before the application is imported.
 
-  * DB_BACKEND is "postgres" for the whole test run, whatever backend/.env says (an environment variable wins over .env).
   * PostgreSQL: every connection made through psycopg (also by the application's pool) is refused, unless it goes to the
     throwaway test server: this computer, the port in PG_TEST_PORT (never the real PG_PORT or 5432) and the database
     "postgres" or one whose name starts with "test_". The real safety_ai can therefore never be reached from a test.
-  * Oracle 26ai: the application's Oracle storage can only connect while a test marked oracle26ai runs (conftest sets
-    oracle_allowed and points the table names at the scratch tables pt_*). Elsewhere it is refused, so no test can touch
-    the real Oracle tables by accident.
+  * oracledb (the future Oracle 12c records database): no test can open any connection or pool, whatever the address.
 """
 from __future__ import annotations
 
@@ -18,8 +15,7 @@ from dotenv import dotenv_values
 ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
 REFUSAL = "REFUSED by the test suite: tests must never connect to the real PostgreSQL"
-ORACLE_REFUSAL = "REFUSED by the test suite: only a test marked oracle26ai may use Oracle 26ai (scratch tables pt_*)"
-oracle_allowed = False                  # True only inside the fixtures of the oracle26ai tests
+ORACLEDB_REFUSAL = "REFUSED by the test suite: no test may open an oracledb connection"
 
 
 class RealDatabaseRefused(RuntimeError):
@@ -52,25 +48,24 @@ def check_target(conninfo: str = "", **kwargs) -> None:
                                   f"allowed: the test server in PG_TEST_PORT and a test_ database)")
 
 
-def _guard_oracle() -> None:
-    """Refuse the application's Oracle pool outside the oracle26ai tests. (Needs the application to be importable.)"""
-    from backend.storage.oracle import connection
+def _refuse_oracledb() -> None:
+    """Every way oracledb opens a connection or a pool raises RealDatabaseRefused."""
+    try:
+        import oracledb
+    except ImportError:                     # not installed: nothing can connect
+        return
 
-    original = connection._get_pool
+    def refused(*args, **kwargs):
+        raise RealDatabaseRefused(ORACLEDB_REFUSAL)
 
-    def guarded():
-        if not oracle_allowed:
-            raise RealDatabaseRefused(ORACLE_REFUSAL)
-        return original()
-
-    connection._get_pool = guarded
+    for name in ("Connection", "AsyncConnection", "ConnectionPool", "AsyncConnectionPool"):
+        getattr(oracledb, name).__init__ = refused         # also reaches references taken before (connect, create_pool)
+    for name in ("connect", "connect_async", "create_pool", "create_pool_async"):
+        setattr(oracledb, name, refused)
 
 
 def install() -> None:
-    os.environ["DB_BACKEND"] = "postgres"
-    if not getattr(install, "oracle_guarded", False):
-        _guard_oracle()
-        install.oracle_guarded = True
+    _refuse_oracledb()
     try:
         import psycopg
     except ImportError:                     # no PostgreSQL driver installed: nothing can connect

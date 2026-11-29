@@ -21,11 +21,10 @@ from backend.features.users import service as users
 
 @pytest.fixture
 def on_pg(pg, monkeypatch):
-    """The whole application on PostgreSQL: storage() returns the PostgreSQL stores (as in every test that is not marked oracle26ai)."""
+    """The whole application on PostgreSQL: storage() returns the PostgreSQL stores (a fresh storage() on the empty test database)."""
     from backend import storage as storage_module
     from backend.storage.postgres import build_storage
     monkeypatch.setattr(storage_module, "_storage", build_storage())
-    monkeypatch.setattr(settings, "db_backend", "postgres")
     return pg
 
 
@@ -54,7 +53,7 @@ def test_failed_logins_lock_the_account_and_an_admin_unlocks_it(on_pg, make_user
     for _ in range(users.MAX_FAILED_ATTEMPTS):
         anon.post("/api/auth/login", json={"username": "e1001", "password": "wrong-pass-1"})
     locked_until = users.get_by_id(person.user.user_id).locked_until
-    assert locked_until is not None and locked_until.tzinfo is None                                # naive UTC, as with Oracle
+    assert locked_until is not None and locked_until.tzinfo is None                                # naive UTC
     assert on_pg.sql("SELECT failed_attempts FROM app_users WHERE username = 'e1001'") == [(0,)]   # the counter restarts
     assert 14 < (locked_until - utcnow()).total_seconds() / 60 <= users.LOCK_MINUTES
     assert users.get_by_id(person.user.user_id).is_locked
@@ -182,7 +181,7 @@ def test_audit_events_keep_their_details_as_jsonb(on_pg, audit_events):
     assert stored[1][0] is None and stored[1][2] is False
     rows = audit_events()
     assert rows[1]["details"]["nested"]["a"][2]["b"] == "قواعد" and rows[0]["details"] is None and rows[1]["success"] is True
-    assert rows[1]["event_time"].endswith("Z") and "+" not in rows[1]["event_time"]                 # naive UTC text, as with Oracle
+    assert rows[1]["event_time"].endswith("Z") and "+" not in rows[1]["event_time"]                 # naive UTC text
 
 
 def test_the_activity_page_filters_and_pages(on_pg, admin_client, make_user):
@@ -367,7 +366,7 @@ def test_a_failed_archive_delete_leaves_nothing_half_deleted(on_pg, admin_client
     admin_client.post("/api/admin/archives/audit/2026-09/archive")
     monkeypatch.setattr(pg_chats, "DELETE_BATCH", 1)                                               # one chat per statement
     monkeypatch.setattr(pg_audit, "DELETE_BATCH", 3)
-    on_pg.sql("""CREATE FUNCTION pt_refuse_last() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
+    on_pg.sql("""CREATE FUNCTION refuse_for_test() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
         IF TG_TABLE_NAME = 'chat_sessions' THEN
             IF OLD.session_id = (SELECT max(session_id) FROM chat_sessions WHERE to_char(updated_at, 'YYYY-MM') = '2026-09')
             THEN RAISE EXCEPTION 'refused by test'; END IF;
@@ -376,8 +375,8 @@ def test_a_failed_archive_delete_leaves_nothing_half_deleted(on_pg, admin_client
             THEN RAISE EXCEPTION 'refused by test'; END IF;
         END IF;
         RETURN OLD; END $f$""")
-    on_pg.sql("CREATE TRIGGER pt_refuse_chat BEFORE DELETE ON chat_sessions FOR EACH ROW EXECUTE FUNCTION pt_refuse_last()")
-    on_pg.sql("CREATE TRIGGER pt_refuse_audit BEFORE DELETE ON audit_log FOR EACH ROW EXECUTE FUNCTION pt_refuse_last()")
+    on_pg.sql("CREATE TRIGGER refuse_chat_delete BEFORE DELETE ON chat_sessions FOR EACH ROW EXECUTE FUNCTION refuse_for_test()")
+    on_pg.sql("CREATE TRIGGER refuse_audit_delete BEFORE DELETE ON audit_log FOR EACH ROW EXECUTE FUNCTION refuse_for_test()")
     chats_before = on_pg.sql("SELECT count(*) FROM chat_sessions")[0][0], on_pg.sql("SELECT count(*) FROM chat_messages")[0][0]
     audit_before = on_pg.sql("SELECT count(*) FROM audit_log")[0][0]
     r = admin_client.post("/api/admin/archives/chats/2026-09/delete")
@@ -387,7 +386,7 @@ def test_a_failed_archive_delete_leaves_nothing_half_deleted(on_pg, admin_client
     assert r.status_code == 503 and "refused by test" in r.json()["detail"]
     assert on_pg.sql("SELECT count(*) FROM audit_log")[0][0] == audit_before                       # not a single row went
     assert admin_client.get("/api/admin/archives").json()["items"]                                 # the archive is still verified, not deleted
-    on_pg.sql("DROP FUNCTION pt_refuse_last() CASCADE")
+    on_pg.sql("DROP FUNCTION refuse_for_test() CASCADE")
     assert admin_client.post("/api/admin/archives/chats/2026-09/delete").status_code == 200        # and it works again afterwards
     assert admin_client.post("/api/admin/archives/audit/2026-09/delete").status_code == 200
 
@@ -404,29 +403,6 @@ def test_delete_in_batches_removes_exactly_the_month(on_pg, old_data, monkeypatc
     assert store.chats.count_range(start, end) == (0, 0) and store.audit.count_range(start, end) == 0
     august = files.month_bounds("2026-08")
     assert store.chats.count_range(*august) == (4, 8) and store.audit.count_range(*august) == 10
-
-
-@pytest.mark.oracle26ai
-def test_the_archive_records_have_the_same_format_as_with_oracle(pg, make_user, monkeypatch):
-    """The same data is written with Oracle and with PostgreSQL: the archive records must have the same structure and types."""
-    from backend import storage as storage_module
-    from backend.storage.postgres import build_storage
-    monkeypatch.setattr(archives, "today", lambda: date(2026, 12, 1))
-
-    def record_shapes():
-        make_user("e1001", first="Sara", last="Khan", department="Ops")
-        make_test_data.make(months=1, chats_per_user=1, events=3, user_numbers=["e1001"])
-        chat = next(archives._source_records("chats", "2026-09"))
-        event = next(e for e in archives._source_records("audit", "2026-09") if e["action"] == "CHAT_QUESTION")
-        return shape(chat), shape(event)
-    oracle_chat, oracle_event = record_shapes()                                                    # the application's Oracle scratch tables
-    monkeypatch.setattr(storage_module, "_storage", build_storage())
-    monkeypatch.setattr(settings, "db_backend", "postgres")
-    pg_chat, pg_event = record_shapes()                                                            # the PostgreSQL tables (empty: pg fixture)
-    assert pg_chat == oracle_chat, (pg_chat, oracle_chat)
-    assert pg_event == oracle_event, (pg_event, oracle_event)
-    assert set(pg_chat) == {"session_id", "title", "created_at", "updated_at", "deleted_by_user", "user", "messages"}
-    assert set(pg_event) >= {"audit_id", "event_time", "details", "success", "full_name", "department", "user_role"}
 
 
 # ------------------------------------------------------------------ the storage monitor
@@ -484,13 +460,6 @@ def test_the_report_has_the_postgres_fields_and_warns_on_low_disk_space(on_pg, a
     assert admin_client.get("/api/admin/storage").json()["warning"] is False
     monkeypatch.setattr(settings, "pg_data_dir", "")
     assert admin_client.get("/api/admin/storage").json()["warning"] is False                         # unknown disk: no false alarm
-
-
-def test_the_oracle_settings_do_not_apply_to_postgres(on_pg, admin_client, tmp_path, monkeypatch):
-    monkeypatch.setattr(settings, "pg_data_dir", str(tmp_path))
-    monkeypatch.setattr(settings, "db_storage_warn_percent", 0.0001)                                 # would warn at once on Oracle
-    monkeypatch.setattr(settings, "db_storage_limit_gb", 0.001)
-    assert admin_client.get("/api/admin/storage").json()["warning"] is False
 
 
 def test_the_pg_disk_setting_is_checked_at_start_up():

@@ -1,6 +1,6 @@
 """PostgreSQL: how much space the chatbot's data uses, and how much disk is left.
 
-PostgreSQL has no 12 GB limit (that is Oracle Free), so what matters is the disk that holds the data directory:
+PostgreSQL has no size limit of its own, so what matters is the disk that holds the data directory:
   * pg_database_size of the database, the tables (chunks and their vectors first) and the vector / keyword indexes,
   * the free and total space of the disk that holds the PostgreSQL data directory.
 The data directory is asked from the server (SHOW data_directory: needs a role allowed to read settings); if that is not

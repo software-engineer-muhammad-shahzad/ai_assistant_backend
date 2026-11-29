@@ -1,4 +1,4 @@
-"""Ingest one file into Oracle, then show what was stored.
+"""Ingest one file into the database, then show what was stored.
 
 Run from D:\\ai_assitant (run it twice: the second run should say SKIPPED):
     python -m backend.features.documents.ingestion.test_ingest "C:\\full\\path\\to\\file.pdf"

@@ -4,14 +4,14 @@
     selection.chunks    # the chunks for the prompt, in reading order
     selection.report    # every candidate that was looked at, with the decision taken
 
-The search is chosen by SEARCH_MODE: "vector", "keyword" (Oracle Text) or "hybrid"
+The search is chosen by SEARCH_MODE: "vector", "keyword" (full-text search) or "hybrid"
 (both, merged with Reciprocal Rank Fusion). Settings are in backend/core/config.py and
 come from backend/.env.
 
 Rules:
  1. Fetch SEARCH_TOP_K candidates (vector and/or keyword search).
  2. Answer only if the best vector similarity is >= MIN_SIMILARITY, OR the top
-    keyword score is >= the keyword gate (KEYWORD_MIN_SCORE for Oracle, PG_KEYWORD_MIN_RANK for PostgreSQL). (The second part lets exact-term
+    keyword score is >= the keyword gate (PG_KEYWORD_MIN_RANK). (The second part lets exact-term
     questions - acronyms, codes - through even when the vector similarity is low.)
  3. Keep a candidate if its vector similarity is >= best vector similarity -
     RELATIVE_GAP (and not below MIN_SIMILARITY), OR it is one of the best
@@ -160,7 +160,7 @@ def select_chunks(
 
     # 2. Is anything good enough to answer from?
     by_vector = best_vector is not None and best_vector >= settings.min_similarity
-    by_keyword = top_keyword is not None and top_keyword >= settings.keyword_gate()
+    by_keyword = top_keyword is not None and top_keyword >= settings.pg_keyword_min_rank
     if not (by_vector or by_keyword):
         for row in rows:
             row["decision"], row["reason"] = DROPPED, "below minimum"

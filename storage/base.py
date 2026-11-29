@@ -1,8 +1,7 @@
 """The interface between the chatbot and its own database.
 
-EVERY SQL statement for the chatbot's data lives in a storage backend (today: backend/storage/oracle/).
-The rest of the backend only calls the classes below, so another database (PostgreSQL + pgvector, see
-docs/postgres_migration.md) means writing one more backend, not changing the application.
+EVERY SQL statement for the chatbot's data lives in the storage layer (backend/storage/postgres/).
+The rest of the backend only calls the classes below.
 
 Rules for a backend:
   * Methods take and return plain Python values: dict, list, tuple, str, int, bool, datetime.
@@ -11,7 +10,7 @@ Rules for a backend:
   * Every method opens and closes its own connection and commits its own changes.
   * A vector is an array.array("f") of 1024 floats (the output of backend/core/embeddings.py).
 
-This is NOT used for the Oracle 12c read-only connection (it always stays Oracle and has its own code).
+This is NOT used for the Oracle 12c records database (read-only): it will have its own code (features/chat/records.py).
 """
 from __future__ import annotations
 
@@ -450,6 +449,9 @@ class StorageMonitor(ABC):
             "breakdown": {"DOCUMENTS": b, "DOCUMENT_CHUNKS": b, "TEXT_INDEX": b, "AUDIT_LOG": b,
                           "CHAT_HISTORY": b, "OTHER": b},
             "other_tables": [{"name": str, "bytes": int}, ...],
+            "largest_tables": [{"name": str, "bytes": int}, ...],
+            "chunk_detail": {"table_bytes": b, "embedding_index_bytes": b, "text_index_bytes": b},
+            "disk": {"available": bool, ...},   # the disk of the data directory: path, total, used and free bytes
             "chunk_count": int,                 # all stored chunks
             "ready_pages": int, "ready_chunks": int}   # pages and chunks of READY documents
         The breakdown adds up to used_bytes. DOCUMENT_CHUNKS includes its vectors and indexes, TEXT_INDEX is

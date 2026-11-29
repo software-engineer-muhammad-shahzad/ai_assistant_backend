@@ -1,17 +1,14 @@
 -- ============================================================================
 -- 03_documents.sql  -  DOCUMENTS and DOCUMENT_CHUNKS (vectors + keyword search)   (PostgreSQL 19 + pgvector 0.8.7)
 --
--- Oracle equivalent: the live DOCUMENTS / DOCUMENT_CHUNKS tables (they have no script in backend/sql) and
--- 03_text_index.sql (the Oracle Text keyword index).
 -- Run as : safety_app (NOT postgres)      Database: safety_ai
 -- Needs  : the "vector" extension (already created by an administrator; check with  \dx  in psql).
 -- Safe to run again: every statement uses IF NOT EXISTS, nothing is dropped.
 --
 -- Vectors   : embedding vector(1024) (bge-m3), cosine distance, HNSW index.
 -- Keywords  : chunk_tsv is a generated tsvector with the 'simple' configuration (no stemming, no stop words, so it
---             works for English and Urdu), searched through a GIN index. This replaces Oracle Text
---             (CONTEXT index, WORLD_LEXER, SYNC ON COMMIT): a generated column is always in step with chunk_text,
---             so a new chunk is searchable as soon as its INSERT commits.
+--             works for English and Urdu), searched through a GIN index. A generated column is always in step with
+--             chunk_text, so a new chunk is searchable as soon as its INSERT commits.
 --             IMPORTANT: the database must use a Unicode-aware locale, otherwise Urdu letters are not treated
 --             as letters. Check with:   SELECT to_tsvector('simple', 'safety قواعد rules');
 --             (it must return three words: 'قواعد' 'rules' 'safety').
@@ -48,10 +45,10 @@ CREATE TABLE IF NOT EXISTS document_chunks (
   CONSTRAINT fk_chunks_doc FOREIGN KEY (doc_id) REFERENCES documents (doc_id) ON DELETE CASCADE
 );
 
--- documents (same names as Oracle) ...
+-- documents ...
 CREATE INDEX IF NOT EXISTS idx_docs_hash   ON documents (file_hash);
 CREATE INDEX IF NOT EXISTS idx_docs_source ON documents (source_type, owner_user);
--- ... and indexes for the other WHERE clauses of the storage code (new in PostgreSQL)
+-- ... and indexes for the other WHERE clauses of the storage code
 CREATE INDEX IF NOT EXISTS idx_docs_path       ON documents (file_path);                  -- same file again, file in use
 CREATE INDEX IF NOT EXISTS idx_docs_owner_name ON documents (owner_user, file_name);      -- an upload by its file name
 CREATE INDEX IF NOT EXISTS idx_docs_expires    ON documents (expires_at) WHERE expires_at IS NOT NULL;   -- the daily clean-up

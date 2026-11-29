@@ -1,6 +1,6 @@
 """PostgreSQL: the audit log table (details is jsonb). Times are naive UTC.
 
-Same behaviour and return shapes as backend/storage/oracle/audit.py. The archive delete runs in batches inside ONE
+The archive delete runs in batches inside ONE
 transaction: a failure in any batch rolls everything back, so a month is never left half-deleted."""
 from __future__ import annotations
 

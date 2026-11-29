@@ -11,7 +11,6 @@ import pytest
 from backend.core.config import settings
 from backend.core.timeutil import utcnow
 from backend.features.system import maintenance, storage_usage
-from backend.storage.errors import StorageFull
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 GB = 1024 ** 3
@@ -50,22 +49,6 @@ def fixed_disk(monkeypatch, folder, free, total=100 * 1024 ** 3):
     monkeypatch.setattr(settings, "pg_data_dir", str(folder))
     monkeypatch.setattr(monitor.shutil, "disk_usage", lambda path: (total, total - free, free))
 
-@pytest.mark.oracle26ai
-def test_the_storage_report_adds_up(admin_client, index_text):
-    index_text("a.txt", "Some text for the storage report. " * 20)
-    r = admin_client.get("/api/admin/storage")
-    assert r.status_code == 200
-    j = r.json()
-    assert j["limit_gb"] == 12 and j["warn_percent"] == 70 and j["warning"] is False and j["used_bytes"] > 0
-    assert j["used_mb"] == pytest.approx(j["used_bytes"] / 1048576, abs=0.01)
-    assert j["percent_used"] == pytest.approx(j["used_bytes"] / (12 * GB) * 100, abs=0.01)
-    assert j["remaining_mb"] == pytest.approx((12 * GB - j["used_bytes"]) / 1048576, abs=0.1)
-    assert [b["key"] for b in j["breakdown"]] == ["DOCUMENTS", "DOCUMENT_CHUNKS", "TEXT_INDEX", "AUDIT_LOG", "CHAT_HISTORY", "OTHER"]
-    assert sum(b["bytes"] for b in j["breakdown"]) == j["used_bytes"]                    # the parts add up to the total
-    assert all(b["label"] for b in j["breakdown"]) and sum(b["percent_of_used"] for b in j["breakdown"]) == pytest.approx(100, abs=0.5)
-    assert next(b for b in j["breakdown"] if b["key"] == "DOCUMENT_CHUNKS")["bytes"] > 0
-
-
 def test_the_estimate_of_how_much_more_fits(admin_client, index_text, db, monkeypatch, tmp_path):
     fixed_disk(monkeypatch, tmp_path, free=50 * GB)
     index_text("a.txt", "Some text for the storage report. " * 20)
@@ -81,13 +64,6 @@ def test_the_estimate_of_how_much_more_fits(admin_client, index_text, db, monkey
 def test_with_no_chunks_there_is_no_estimate(admin_client):
     j = admin_client.get("/api/admin/storage").json()
     assert j["chunks"]["count"] == 0 and j["chunks"]["avg_bytes_per_chunk"] is None and j["estimate"] == {"more_chunks": None, "more_pages": None}
-
-
-@pytest.mark.oracle26ai
-def test_the_limit_setting_changes_the_percentage(admin_client, monkeypatch):
-    monkeypatch.setattr(settings, "db_storage_limit_gb", 1)
-    j = admin_client.get("/api/admin/storage").json()
-    assert j["limit_gb"] == 1 and j["percent_used"] == pytest.approx(j["used_bytes"] / GB * 100, abs=0.01)
 
 
 def test_only_administrators_see_the_storage(user_client, anon):
@@ -125,44 +101,34 @@ def test_a_failing_warning_never_breaks_the_report(admin_client, monkeypatch):
     assert admin_client.get("/api/admin/storage").status_code == 200
 
 
-@pytest.mark.oracle26ai
-def test_the_storage_full_message_names_the_limit():
-    assert str(StorageFull(12)) == "Database storage limit reached (Oracle Free 12 GB). Contact the administrator."
-    assert "Oracle Free 20 GB" in str(StorageFull(20))
-
-
 # ------------------------------------------------------------------ settings are checked at start-up
 
 def config_output(**env):
     code = ("from backend.core.config import settings as s; "
-            "print(s.think_level, s.followup_suggestions, s.db_storage_limit_gb, s.db_storage_warn_percent, "
-            "s.answer_language, s.search_mode, s.ollama_timeout_seconds, s.db_backend)")
+            "print(s.think_level, s.followup_suggestions, s.answer_language, s.search_mode, s.ollama_timeout_seconds)")
     result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, env={**os.environ, **env})
     return result.returncode, result.stdout + result.stderr
 
 
 def test_invalid_settings_fall_back_with_a_message():
-    code, out = config_output(THINK_LEVEL="extreme", FOLLOWUP_SUGGESTIONS="9", DB_STORAGE_LIMIT_GB="0",
-                              DB_STORAGE_WARN_PERCENT="150", ANSWER_LANGUAGE="klingon", SEARCH_MODE="magic",
-                              OLLAMA_TIMEOUT_SECONDS="-5")
+    code, out = config_output(THINK_LEVEL="extreme", FOLLOWUP_SUGGESTIONS="9", ANSWER_LANGUAGE="klingon",
+                              SEARCH_MODE="magic", OLLAMA_TIMEOUT_SECONDS="-5")
     assert code == 0
-    for text in ("THINK_LEVEL 'extreme' is not valid", "FOLLOWUP_SUGGESTIONS 9 is not valid", "DB_STORAGE_LIMIT_GB must be above 0",
-                 "DB_STORAGE_WARN_PERCENT must be above 0", "ANSWER_LANGUAGE 'klingon' is not valid",
-                 "SEARCH_MODE 'magic' is not valid", "OLLAMA_TIMEOUT_SECONDS must be above 0"):
+    for text in ("THINK_LEVEL 'extreme' is not valid", "FOLLOWUP_SUGGESTIONS 9 is not valid",
+                 "ANSWER_LANGUAGE 'klingon' is not valid", "SEARCH_MODE 'magic' is not valid",
+                 "OLLAMA_TIMEOUT_SECONDS must be above 0"):
         assert text in out, text
-    assert out.strip().splitlines()[-1] == "low 3 12.0 70.0 english hybrid 900.0 postgres"
+    assert out.strip().splitlines()[-1] == "low 3 english hybrid 900.0"
 
 
 def test_valid_settings_are_read_from_the_environment():
-    code, out = config_output(THINK_LEVEL="HIGH", FOLLOWUP_SUGGESTIONS="0", DB_STORAGE_LIMIT_GB="20",
-                              DB_STORAGE_WARN_PERCENT="80", ANSWER_LANGUAGE="SAME_AS_QUESTION", SEARCH_MODE="vector",
-                              OLLAMA_TIMEOUT_SECONDS="900")
-    assert code == 0 and out.strip().splitlines()[-1] == "high 0 20.0 80.0 same_as_question vector 900.0 postgres"
+    code, out = config_output(THINK_LEVEL="HIGH", FOLLOWUP_SUGGESTIONS="0", ANSWER_LANGUAGE="SAME_AS_QUESTION",
+                              SEARCH_MODE="vector", OLLAMA_TIMEOUT_SECONDS="900")
+    assert code == 0 and out.strip().splitlines()[-1] == "high 0 same_as_question vector 900.0"
 
 
 @pytest.mark.parametrize("env,message", [
-    ({"DB_BACKEND": "mysql"}, "DB_BACKEND 'mysql' is not supported"),
-    ({"DB_BACKEND": "postgres", "PG_PASSWORD": ""}, "PG_PASSWORD is required when DB_BACKEND=postgres"),
+    ({"PG_PASSWORD": ""}, "PG_PASSWORD is required"),
     ({"JWT_SECRET": "too-short"}, "JWT_SECRET"),
     ({"CORS_ORIGINS": "*"}, "CORS_ORIGINS"),
 ])
@@ -173,25 +139,25 @@ def test_unsafe_or_unsupported_settings_stop_the_server(env, message):
 
 def pg_output(**env):
     code = ("from backend.core.config import settings as s; "
-            "print(s.db_backend, s.pg_host, s.pg_port, s.pg_database, s.pg_user, s.pg_pool_min, s.pg_pool_max)")
+            "print(s.pg_host, s.pg_port, s.pg_database, s.pg_user, s.pg_pool_min, s.pg_pool_max, hasattr(s, 'db_backend'))")
     result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, env={**os.environ, **env})
     return result.returncode, result.stdout + result.stderr
 
 
 def test_postgres_settings_have_defaults_and_the_password_is_never_printed():
-    code, out = pg_output(DB_BACKEND="postgres", PG_PASSWORD="s3cret-value-123")
-    assert code == 0 and out.strip().splitlines()[-1] == "postgres localhost 5432 safety_ai safety_app 1 10"
+    code, out = pg_output(PG_PASSWORD="s3cret-value-123")
+    assert code == 0 and out.strip().splitlines()[-1] == "localhost 5432 safety_ai safety_app 1 10 False"
     assert "s3cret-value-123" not in out
 
 
-def test_the_password_is_only_required_when_postgres_is_selected():
-    code, out = pg_output(DB_BACKEND="oracle", PG_PASSWORD="")
-    assert code == 0 and out.strip().splitlines()[-1].startswith("oracle ")
-    code, out = pg_output(DB_BACKEND="postgres", PG_PASSWORD="")
-    assert code != 0 and "PG_PASSWORD is required" in out
+def test_old_settings_left_in_an_env_file_are_ignored():
+    code, out = pg_output(DB_BACKEND="oracle", ORACLE_USER="someone", ORACLE_PASSWORD="", ORACLE_DSN="nowhere:1/none",
+                          KEYWORD_MIN_SCORE="not a number", DB_STORAGE_LIMIT_GB="-1", DB_STORAGE_WARN_PERCENT="900")
+    assert code == 0 and out.strip().splitlines()[-1].endswith(" False"), out
+    assert "[config]" not in out                                                      # not even a warning
 
 
 def test_invalid_postgres_pool_settings_fall_back_with_a_message():
     code, out = pg_output(PG_PORT="99999", PG_POOL_MIN="0", PG_POOL_MAX="0")
     assert code == 0 and "PG_PORT must be between" in out and "PG_POOL_MIN must be at least 1" in out
-    assert out.strip().splitlines()[-1] == "postgres localhost 5432 safety_ai safety_app 1 10"
+    assert out.strip().splitlines()[-1] == "localhost 5432 safety_ai safety_app 1 10 False"

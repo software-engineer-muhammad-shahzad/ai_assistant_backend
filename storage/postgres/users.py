@@ -1,6 +1,6 @@
 """PostgreSQL: the users table (see backend/sql/postgres/01_departments_users.sql). All timestamps are naive UTC.
 
-Same behaviour and return shapes as backend/storage/oracle/users.py. The flags are real booleans here (Oracle: 0/1)."""
+The flags are booleans."""
 from __future__ import annotations
 
 from psycopg import errors
