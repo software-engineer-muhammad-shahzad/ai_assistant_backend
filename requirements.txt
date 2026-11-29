@@ -20,6 +20,8 @@ psycopg[binary]>=3.2
 psycopg-pool
 pgvector
 python-dotenv
+# time zone names on Windows (DISPLAY_TIMEZONE)
+tzdata
 
 faster-whisper
 av>=14,<17

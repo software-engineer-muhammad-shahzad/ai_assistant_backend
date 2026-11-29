@@ -340,8 +340,9 @@ class AuditStore(ABC):
         """Every matching row, newest first (CSV export)."""
 
     @abstractmethod
-    def month_summary(self, before: datetime) -> list[dict]:
-        """The months that have rows older than `before`: [{"month": "2026-09", "records": n}], oldest first."""
+    def month_summary(self, before: datetime, time_zone: str) -> list[dict]:
+        """The calendar months (in `time_zone`) that have rows older than `before`:
+        [{"month": "2026-09", "records": n}], oldest first."""
 
     @abstractmethod
     def count_range(self, start: datetime, end: datetime) -> int:
@@ -423,8 +424,8 @@ class ChatStore(ABC):
         the caller decides who may see them)."""
 
     @abstractmethod
-    def month_summary(self, before: datetime) -> list[dict]:
-        """The months (of a chat's last use) of chats older than `before`:
+    def month_summary(self, before: datetime, time_zone: str) -> list[dict]:
+        """The calendar months in `time_zone` (of a chat's last use) of chats older than `before`:
         [{"month": "2026-09", "records": chats, "messages": n}], oldest first. Soft-deleted chats count too."""
 
     @abstractmethod

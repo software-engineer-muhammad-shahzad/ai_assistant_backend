@@ -14,6 +14,7 @@ from datetime import date
 
 import pytest
 
+from backend.core.timeutil import local_text
 from backend.features.archives import files, make_test_data, service
 from backend.features.system import maintenance
 
@@ -35,6 +36,11 @@ def people(make_user):
 def old_data(people, admin):
     """Two ready months (2026-09 and 2026-08): chats and activity records for two users."""
     return make_test_data.make(months=2, chats_per_user=2, events=6, user_numbers=["e1001", "e1002"])
+
+
+def in_september(stamp: str) -> bool:
+    """Is this stored (UTC) time inside September 2026 in Pakistan?"""
+    return local_text(stamp).startswith("2026-09")
 
 
 def row_of(client, kind, month):
@@ -96,13 +102,13 @@ def test_archive_writes_complete_records_verifies_and_deletes_nothing(admin_clie
     assert question["role"] == "user" and question["content"] and answer["role"] == "assistant" and answer["content"]
     assert answer["followups"] == ["Who must be told next?", "Where is the form kept?"] and answer["answer_found"] is True
     assert answer["sources"] == [{"doc_id": 1, "chunk_id": 1, "file_name": "safety-manual.pdf", "page_number": chat["messages"][1]["sources"][0]["page_number"]}]
-    assert chat["created_at"].startswith("2026-09") and chat["updated_at"].startswith("2026-09")
+    assert in_september(chat["created_at"]) and in_september(chat["updated_at"])
 
 
 def test_the_audit_archive_has_the_full_event_details(admin_client, old_data):
     assert archive(admin_client, "audit").status_code == 200
     events = list(files.read_records("audit", "2026-09"))
-    assert len(events) == 10 and all(e["event_time"].startswith("2026-09") for e in events)
+    assert len(events) == 10 and all(in_september(e["event_time"]) for e in events)
     asked = next(e for e in events if e["action"] == "CHAT_QUESTION")
     assert asked["username"] in ("e1001", "e1002") and asked["full_name"] and asked["department"] and asked["ip_address"] == "127.0.0.1"
     assert asked["details"]["message_id"] and asked["details"]["session_id"] and asked["details"]["question_length"] > 0
@@ -272,7 +278,7 @@ def test_csv_has_one_row_per_question_and_works_in_excel(admin_client, old_data)
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
     assert 'filename="chats-2026-09.csv"' in r.headers["content-disposition"]
     rows = parse_csv(r)
-    assert rows[0][:6] == ["Date (UTC)", "Employee no", "Name", "Department", "Chat title", "Question"]
+    assert rows[0][:6] == ["Time (PKT)", "Employee no", "Name", "Department", "Chat title", "Question"]
     assert len(rows) == 1 + 4                                                           # a header + one row per question
     sara = next(row for row in rows[1:] if row[1] == "e1001")
     assert sara[2] == "Sara Khan" and sara[3] == "Ops" and sara[0].startswith("2026-09") and sara[5] and sara[6]
@@ -283,7 +289,7 @@ def test_csv_of_the_audit_archive_and_csv_after_the_rows_are_deleted(admin_clien
     archive(admin_client, "audit")
     admin_client.post("/api/admin/archives/audit/2026-09/delete")
     rows = parse_csv(admin_client.get("/api/admin/archives/audit/2026-09/csv"))
-    assert rows[0][:6] == ["Time (UTC)", "Employee no", "Name", "Department", "Role", "Action"] and len(rows) == 1 + 10
+    assert rows[0][:6] == ["Time (PKT)", "Employee no", "Name", "Department", "Role", "Action"] and len(rows) == 1 + 10
     assert {r[5] for r in rows[1:]} >= {"CHAT_QUESTION"} and all(r[0].startswith("2026-09") for r in rows[1:])
 
 
@@ -324,8 +330,9 @@ def test_search_reads_the_archive_files_by_user_action_and_date(admin_client, ol
     questions = admin_client.get("/api/admin/archives/search?type=audit&action=chat_question").json()
     assert questions["total"] == 8 and all(i["action"] == "CHAT_QUESTION" for i in questions["items"])
     assert all(i["details"]["question"] for i in questions["items"])                      # the text comes from the chat archive
-    sept = admin_client.get("/api/admin/archives/search?type=audit&date_from=2026-09-01&date_to=2026-09-30").json()
-    assert sept["total"] == 10 and all(i["event_time"].startswith("2026-09") for i in sept["items"])
+    sept = admin_client.get("/api/admin/archives/search?type=audit&date_from=2026-08-31T19:00:00Z"        # September in Pakistan
+                            "&date_to=2026-09-30T19:00:00Z").json()
+    assert sept["total"] == 10 and all(i["month"] == "2026-09" and in_september(i["event_time"]) for i in sept["items"])
     assert admin_client.get("/api/admin/archives/search?type=audit&date_from=2026-10-01").json()["total"] == 0
     page = admin_client.get("/api/admin/archives/search?type=audit&page=2&page_size=10").json()
     assert len(page["items"]) == 10 and page["total"] == 20 and page["page"] == 2

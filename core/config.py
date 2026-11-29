@@ -1,6 +1,7 @@
 from pathlib import Path
 import os
 import tempfile
+from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 
@@ -123,11 +124,16 @@ class Settings:
         "TRUST_PROXY_HEADERS", "false"
     ).strip().lower() in ("1", "true", "yes")
 
+    # The time zone people read: the times in CSV exports and the calendar months of the archive. The database and the
+    # API keep using UTC.
+    display_timezone: str = os.getenv("DISPLAY_TIMEZONE", "").strip() or "Asia/Karachi"
+
     # Temporary MANAGE_KNOWLEDGE permission: longest allowed grant, in days
     max_grant_days: int = int(os.getenv("MAX_GRANT_DAYS", "90"))
     # Audit rows older than this are removed by the daily background job
     # Monthly archiving (admin only, never automatic). Complete calendar months older than this many months
     # are "ready to archive"; the newest ones stay in the database. The files go to ARCHIVE_DIR (outside the database).
+    # A month is the calendar month in DISPLAY_TIMEZONE.
     chat_keep_months: int = int(os.getenv("CHAT_KEEP_MONTHS") or "2")
     audit_keep_months: int = int(os.getenv("AUDIT_KEEP_MONTHS") or "2")
     archive_dir: str = os.getenv("ARCHIVE_DIR") or r"D:\ai_assitant\archives"
@@ -221,6 +227,15 @@ if not 0 < settings.pg_disk_warn_free_percent < 100:
 if not settings.pg_password:
     # only the NAME of the setting is mentioned, never a value
     raise RuntimeError("PG_PASSWORD is required (set it in backend/.env).")
+
+try:
+    ZoneInfo(settings.display_timezone)
+except Exception:                      # unknown name, or something that is not a name at all
+    # Stop here: guessing a zone would silently move events between archive months.
+    raise RuntimeError(
+        f"DISPLAY_TIMEZONE '{settings.display_timezone}' is not a known time zone (for example: Asia/Karachi). "
+        "Correct it in backend/.env."
+    )
 
 if settings.backup_keep < 1:
     print("[config] BACKUP_KEEP must be at least 1; using 14.", flush=True)

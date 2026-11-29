@@ -110,7 +110,7 @@ def test_csv_export_has_a_header_and_every_matching_row(admin_client, events):
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
     assert "attachment" in r.headers["content-disposition"] and ".csv" in r.headers["content-disposition"]
     rows = parse_csv(r)
-    assert rows[0] == ["audit_id", "event_time", "username", "full_name", "department", "user_role", "action",
+    assert rows[0] == ["audit_id", "Time (PKT)", "username", "full_name", "department", "user_role", "action",
                        "target_type", "target_id", "success", "ip_address", "user_agent", "details"]
     assert len(rows) - 1 == admin_client.get("/api/audit?page_size=500").json()["total"]
     filtered = parse_csv(admin_client.get("/api/audit/export?action=LOGIN_FAILED"))

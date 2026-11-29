@@ -125,12 +125,12 @@ class PostgresChatStore(ChatStore):
                                 "WHERE message_id = ANY(%s::bigint[])", (ids,)).fetchall()
         return {int(mid): {"session_id": int(sid), "role": role, "content": content or ""} for mid, sid, role, content in rows}
 
-    def month_summary(self, before) -> list[dict]:
+    def month_summary(self, before, time_zone) -> list[dict]:
         with transaction() as conn:
             rows = conn.execute(
-                "SELECT to_char(s.updated_at, 'YYYY-MM') AS month, COUNT(DISTINCT s.session_id), COUNT(m.message_id) "
-                "FROM chat_sessions s LEFT JOIN chat_messages m ON m.session_id = s.session_id "
-                "WHERE s.updated_at < %s GROUP BY 1 ORDER BY 1", (before,)).fetchall()
+                "SELECT to_char(s.updated_at AT TIME ZONE %s, 'YYYY-MM') AS month, COUNT(DISTINCT s.session_id), "
+                "COUNT(m.message_id) FROM chat_sessions s LEFT JOIN chat_messages m ON m.session_id = s.session_id "
+                "WHERE s.updated_at < %s GROUP BY 1 ORDER BY 1", (time_zone, before)).fetchall()
         return [{"month": m, "records": int(n), "messages": int(k)} for m, n, k in rows]
 
     def count_range(self, start, end) -> tuple[int, int]:

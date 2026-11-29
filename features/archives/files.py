@@ -1,7 +1,8 @@
 """The archive files (outside the database): ARCHIVE_DIR/chats/YYYY-MM.jsonl.gz and ARCHIVE_DIR/audit/YYYY-MM.jsonl.gz.
 
 Every month has the data file and a small `YYYY-MM.manifest.json` (counts, checksum, who archived it, whether it was
-verified, whether the rows were deleted from the database). A line of the data file is one complete record
+verified, whether the rows were deleted from the database, and the moments the month covers). A month is a calendar
+month in DISPLAY_TIMEZONE; the times inside the data file are UTC, as stored. A line of the data file is one complete record
 (one chat with all its messages, or one audit event). Files are written to a temporary name first and renamed at the
 end, so a half-written archive is never mistaken for a good one. This module does not touch the database.
 """
@@ -17,7 +18,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from backend.core.config import settings
-from backend.core.timeutil import iso
+from backend.core.timeutil import iso, local_to_utc
 
 KINDS = ("chats", "audit")
 MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
@@ -46,10 +47,20 @@ def manifest_path(kind: str, month: str) -> Path:
 # ------------------------------------------------------------------ months
 
 def month_bounds(month: str) -> tuple[datetime, datetime]:
-    """(first moment of the month, first moment of the next month), naive UTC."""
+    """(first moment of the month, first moment of the next month) of the calendar month in DISPLAY_TIMEZONE, as naive
+    UTC (what the database holds). For Asia/Karachi, September 2026 runs from 31 Aug 19:00 to 30 Sep 19:00 UTC."""
     year, number = int(month[:4]), int(month[5:])
     start = datetime(year, number, 1)
-    return start, datetime(year + (number == 12), number % 12 + 1, 1)
+    end = datetime(year + (number == 12), number % 12 + 1, 1)
+    return local_to_utc(start), local_to_utc(end)
+
+
+def bounds_of(month: str, manifest: dict | None) -> tuple[datetime, datetime]:
+    """The moments an archived month covers: the ones written in its manifest, so that a later change of
+    DISPLAY_TIMEZONE can never make "delete" touch other rows than the file holds."""
+    if manifest and manifest.get("start_utc") and manifest.get("end_utc"):
+        return tuple(datetime.fromisoformat(manifest[key].rstrip("Z")) for key in ("start_utc", "end_utc"))
+    return month_bounds(month)
 
 
 def month_of(day: date) -> str:

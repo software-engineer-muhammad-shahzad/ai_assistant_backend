@@ -2,6 +2,7 @@
 
   ready to archive  ->  Archive now  ->  archived (+ verified automatically)  ->  Delete from database  ->  deleted
 
+* A month is the calendar month in DISPLAY_TIMEZONE (Pakistan): 00:30 on 1 September belongs to September.
 * Only COMPLETE calendar months older than the keep period can be archived. With CHAT_KEEP_MONTHS = 2 on 1 December
   the months October and November stay in the database; September and older are ready.
 * A chat belongs to the month of its LAST use (so a conversation is never split between two months).
@@ -23,7 +24,7 @@ from datetime import date, datetime
 from fastapi import HTTPException, Request
 
 from backend.core.config import settings
-from backend.core.timeutil import iso, utcnow
+from backend.core.timeutil import iso, local_details, local_text, local_today, local_zone_label, utcnow
 from backend.features.archives import files
 from backend.features.audit import service as audit_log
 from backend.features.audit.service import audit
@@ -38,7 +39,7 @@ STATUS_READY, STATUS_ARCHIVED, STATUS_VERIFIED, STATUS_DELETED = "ready", "archi
 
 
 def today() -> date:
-    return utcnow().date()
+    return local_today()
 
 
 def month_label(month: str) -> str:
@@ -70,8 +71,9 @@ def ready_since(kind: str, month: str) -> date:
 
 # ------------------------------------------------------------------ database numbers
 
-def _db_counts(kind: str, month: str) -> dict:
-    start, end = files.month_bounds(month)
+def _db_counts(kind: str, month: str, manifest: dict | None = None) -> dict:
+    """The rows of the month in the database; with a manifest, of exactly the moments that archive covers."""
+    start, end = files.bounds_of(month, manifest)
     if kind == "chats":
         chats, messages = storage().chats.count_range(start, end)
         return {"records": chats, "messages": messages}
@@ -80,7 +82,8 @@ def _db_counts(kind: str, month: str) -> dict:
 
 def _db_months(kind: str) -> dict[str, dict]:
     before = cutoff(kind)
-    rows = storage().chats.month_summary(before) if kind == "chats" else storage().audit.month_summary(before)
+    store = storage().chats if kind == "chats" else storage().audit
+    rows = store.month_summary(before, settings.display_timezone)
     return {r["month"]: r for r in rows}
 
 
@@ -121,7 +124,8 @@ def list_archives() -> list[dict]:
 
 
 def get_row(kind: str, month: str) -> dict:
-    return _row(kind, month, files.read_manifest(kind, month), _db_counts(kind, month))
+    manifest = files.read_manifest(kind, month)
+    return _row(kind, month, manifest, _db_counts(kind, month, manifest))
 
 
 # ------------------------------------------------------------------ the reminder
@@ -165,8 +169,7 @@ def _audit_record(row: dict) -> dict:
     return {**parsed, "success": bool(parsed["success"])}
 
 
-def _source_records(kind: str, month: str) -> Iterator[dict]:
-    start, end = files.month_bounds(month)
+def _source_records(kind: str, start: datetime, end: datetime) -> Iterator[dict]:
     if kind == "chats":
         for chat in storage().chats.iter_range(start, end):
             yield _chat_record(chat)
@@ -204,15 +207,17 @@ def archive(kind: str, month: str, admin: User, request: Request | None = None) 
     if counts["records"] == 0:
         raise HTTPException(status_code=409, detail=f"There is nothing to archive for {month_label(month)}.")
 
+    start, end = files.month_bounds(month)
     try:
-        written = files.write_records(kind, month, _source_records(kind, month))
+        written = files.write_records(kind, month, _source_records(kind, start, end))
     except Exception as exc:
         reason = f"{type(exc).__name__}: {exc}"[:300]
         _event(request, admin, "ARCHIVE_FAILED", kind, month, False, {"step": "write", "reason": reason})
         raise HTTPException(status_code=500, detail=f"The archive could not be written: {reason}")
     manifest = {"type": kind, "month": month, "file": f"{month}.jsonl.gz", **written, "created_at": iso(utcnow()),
                 "created_by": admin.username, "verified": False, "verified_at": None, "verify_error": None,
-                "deleted_at": None, "deleted_by": None}
+                "deleted_at": None, "deleted_by": None, "time_zone": settings.display_timezone,
+                "start_utc": iso(start), "end_utc": iso(end)}
     files.write_manifest(kind, month, manifest)
     _event(request, admin, "ARCHIVE_CREATED", kind, month, True,
            {"file": manifest["file"], "records": written["records"], "messages": written["messages"],
@@ -238,7 +243,7 @@ def _check_file(kind: str, month: str, manifest: dict, compare_database: bool) -
     if records != manifest["records"] or messages != manifest.get("messages", 0):
         return f"The file has {records} records, expected {manifest['records']}."
     if compare_database:
-        counts = _db_counts(kind, month)
+        counts = _db_counts(kind, month, manifest)
         if counts["records"] != records or counts["messages"] != messages:
             return (f"The database has {counts['records']} records for this month but the file has {records}: "
                     "the month changed after it was archived. Archive it again.")
@@ -277,7 +282,7 @@ def delete_from_database(kind: str, month: str, admin: User, request: Request | 
         files.write_manifest(kind, month, manifest)
         _event(request, admin, "ARCHIVE_FAILED", kind, month, False, {"step": "before delete", "reason": problem})
         raise HTTPException(status_code=409, detail=f"Nothing was deleted. {problem}")
-    start, end = files.month_bounds(month)
+    start, end = files.bounds_of(month, manifest)
     removed = storage().chats.delete_range(start, end) if kind == "chats" else storage().audit.delete_range(start, end)
     manifest.update(deleted_at=iso(utcnow()), deleted_by=admin.username)
     files.write_manifest(kind, month, manifest)
@@ -298,9 +303,11 @@ def _sources_text(sources: list) -> str:
 
 
 def csv_rows(kind: str, month: str) -> Iterator[list]:
-    """The rows of the month's CSV, read from the archive file (also after the rows left the database)."""
+    """The rows of the month's CSV, read from the archive file (also after the rows left the database).
+    Times are written in DISPLAY_TIMEZONE."""
+    heading = f"Time ({local_zone_label()})"
     if kind == "chats":
-        yield ["Date (UTC)", "Employee no", "Name", "Department", "Chat title", "Question", "Answer", "Searched as",
+        yield [heading, "Employee no", "Name", "Department", "Chat title", "Question", "Answer", "Searched as",
                "Sources", "Follow-up questions", "Answer found", "Model"]
         for chat in files.read_records("chats", month):
             user, messages = chat["user"], chat["messages"]
@@ -308,18 +315,18 @@ def csv_rows(kind: str, month: str) -> Iterator[list]:
                 if m["role"] != "user":
                     continue
                 reply = messages[i + 1] if i + 1 < len(messages) and messages[i + 1]["role"] == "assistant" else None
-                yield [m["created_at"], user["employee_no"], user["full_name"], user["department"], chat["title"],
+                yield [local_text(m["created_at"]), user["employee_no"], user["full_name"], user["department"], chat["title"],
                        m["content"], reply["content"] if reply else "", m.get("search_query") or "",
                        _sources_text(reply["sources"]) if reply else "",
                        " | ".join(reply["followups"]) if reply else "",
                        "" if not reply or reply["answer_found"] is None else ("yes" if reply["answer_found"] else "no"),
                        reply["model"] if reply else ""]
     else:
-        yield ["Time (UTC)", "Employee no", "Name", "Department", "Role", "Action", "Target", "Success", "Details", "IP address"]
+        yield [heading, "Employee no", "Name", "Department", "Role", "Action", "Target", "Success", "Details", "IP address"]
         for event in files.read_records("audit", month):
             target = f"{event['target_type']} {event['target_id']}".strip() if event.get("target_type") else ""
-            details = event.get("details")
-            yield [event["event_time"], event.get("username") or "", event.get("full_name") or "", event.get("department") or "",
+            details = local_details(event.get("details"))
+            yield [local_text(event["event_time"]), event.get("username") or "", event.get("full_name") or "", event.get("department") or "",
                    event.get("user_role") or "", event["action"], target, "yes" if event["success"] else "no",
                    "" if details is None else json.dumps(details, ensure_ascii=False), event.get("ip_address") or ""]
 
@@ -345,8 +352,8 @@ def _in_range(value: str | None, date_from: datetime | None, date_to: datetime |
     return (date_from is None or moment >= date_from) and (date_to is None or moment < date_to)
 
 
-def _month_overlaps(month: str, date_from: datetime | None, date_to: datetime | None) -> bool:
-    start, end = files.month_bounds(month)
+def _month_overlaps(manifest: dict, date_from: datetime | None, date_to: datetime | None) -> bool:
+    start, end = files.bounds_of(manifest["month"], manifest)
     return (date_from is None or end > date_from) and (date_to is None or start < date_to)
 
 
@@ -363,7 +370,7 @@ def search(kind: str, user: str | None, action: str | None, date_from: datetime 
     truncated = False
     for manifest in sorted(files.manifests(kind), key=lambda m: m["month"], reverse=True):
         month = manifest["month"]
-        if not _month_overlaps(month, date_from, date_to) or not files.data_path(kind, month).is_file():
+        if not _month_overlaps(manifest, date_from, date_to) or not files.data_path(kind, month).is_file():
             continue
         try:
             for record in files.read_records(kind, month):

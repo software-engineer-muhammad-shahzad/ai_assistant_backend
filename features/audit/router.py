@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from backend.core.http import Paging, db_call, page_of, paging
-from backend.core.timeutil import to_utc_naive, utcnow
+from backend.core.timeutil import local_details, local_text, local_zone_label, to_local, to_utc_naive, utcnow
 from backend.features.audit import service as audit_log
 from backend.features.auth.deps import require_admin
 from backend.features.users.models import User
@@ -59,12 +59,14 @@ def _safe(value) -> str:
 def _csv(rows: Iterator[dict]) -> Iterator[str]:
     buffer = io.StringIO()
     writer = csv.writer(buffer)
-    writer.writerow(CSV_COLUMNS)
+    writer.writerow([f"Time ({local_zone_label()})" if c == "event_time" else c for c in CSV_COLUMNS])
     yield buffer.getvalue()
     for row in rows:
         buffer.seek(0)
         buffer.truncate()
-        row = {**row, "details": json.dumps(row["details"], ensure_ascii=False) if row["details"] is not None else ""}
+        details = row["details"]
+        row = {**row, "event_time": local_text(row["event_time"]),
+               "details": json.dumps(local_details(details), ensure_ascii=False) if details is not None else ""}
         writer.writerow([_safe(row.get(c)) for c in CSV_COLUMNS])
         yield buffer.getvalue()
 
@@ -81,7 +83,7 @@ def export_audit(
 ) -> StreamingResponse:
     """The same filters as GET /api/audit, as a CSV file (all matching rows)."""
     filters = _filters(user, department_id, action, date_from, date_to, success)
-    name = f"audit_{utcnow():%Y%m%d_%H%M%S}.csv"
+    name = f"audit_{to_local(utcnow()):%Y%m%d_%H%M%S}.csv"
     return StreamingResponse(
         _csv(audit_log.iter_all(**filters)),
         media_type="text/csv; charset=utf-8",

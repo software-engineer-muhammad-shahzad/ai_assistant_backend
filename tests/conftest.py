@@ -151,7 +151,7 @@ def pinned_settings(monkeypatch, tmp_path, request):
         speech_enabled=True, stt_language="auto", stt_hindi_as_urdu=True, max_audio_seconds=60, max_audio_mb=10,
         tts_max_chars=3000,
         user_upload_days=5, max_upload_mb=5, max_grant_days=90,
-        chat_keep_months=2, audit_keep_months=2, archive_dir=str(tmp_path / "archives"),
+        chat_keep_months=2, audit_keep_months=2, archive_dir=str(tmp_path / "archives"), display_timezone="Asia/Karachi",
         cookie_secure=False, trust_proxy_headers=False,
         upload_staging_dir=str(tmp_path / "staging"), user_uploads_dir=str(tmp_path / "user_uploads"),
         knowledge_base_dir=str(tmp_path / "kb"),

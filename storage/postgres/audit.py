@@ -97,11 +97,11 @@ class PostgresAuditStore(AuditStore):
                 for row in cur:
                     yield _row(row)
 
-    def month_summary(self, before: datetime) -> list[dict]:
+    def month_summary(self, before: datetime, time_zone: str) -> list[dict]:
         with transaction() as conn:
             rows = conn.execute(
-                "SELECT to_char(event_time, 'YYYY-MM') AS month, COUNT(*) FROM audit_log WHERE event_time < %s "
-                "GROUP BY 1 ORDER BY 1", (before,)).fetchall()
+                "SELECT to_char(event_time AT TIME ZONE %s, 'YYYY-MM') AS month, COUNT(*) FROM audit_log "
+                "WHERE event_time < %s GROUP BY 1 ORDER BY 1", (time_zone, before)).fetchall()
         return [{"month": m, "records": int(n)} for m, n in rows]
 
     def count_range(self, start: datetime, end: datetime) -> int:

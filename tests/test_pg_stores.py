@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta
 import pytest
 
 from backend.core.config import settings
-from backend.core.timeutil import utcnow
+from backend.core.timeutil import local_text, utcnow
 from backend.features.archives import files, make_test_data, service as archives
 from backend.features.chat import history
 from backend.features.system import storage_usage
@@ -346,15 +346,15 @@ def test_the_archive_round_trip_on_postgres(on_pg, admin_client, old_data, audit
     assert r.status_code == 200 and r.json()["status"] == "verified" and r.json()["records"] == 4 and r.json()["messages"] == 8
     assert admin_client.post("/api/admin/archives/audit/2026-09/archive").json()["status"] == "verified"
     chats = list(files.read_records("chats", "2026-09"))
-    assert len(chats) == 4 and chats[0]["updated_at"].startswith("2026-09") and chats[0]["user"]["department"] in ("Ops", "Stores")
+    assert len(chats) == 4 and local_text(chats[0]["updated_at"]).startswith("2026-09") and chats[0]["user"]["department"] in ("Ops", "Stores")
     question, answer = chats[0]["messages"]
     assert answer["sources"][0]["file_name"] == "safety-manual.pdf" and answer["followups"] and answer["answer_found"] is True
     assert files.data_path("chats", "2026-09").name == "2026-09.jsonl.gz"
     assert admin_client.post("/api/admin/archives/chats/2026-09/delete").json()["status"] == "deleted"
-    assert on_pg.sql("SELECT count(*) FROM chat_sessions WHERE to_char(updated_at, 'YYYY-MM') = '2026-09'") == [(0,)]
+    assert on_pg.sql("SELECT count(*) FROM chat_sessions WHERE to_char(updated_at AT TIME ZONE 'Asia/Karachi', 'YYYY-MM') = '2026-09'") == [(0,)]
     assert on_pg.sql("SELECT count(*) FROM chat_sessions") == [(4,)] and on_pg.sql("SELECT count(*) FROM chat_messages") == [(8,)]   # August stays
     assert admin_client.post("/api/admin/archives/audit/2026-09/delete").status_code == 200
-    assert not on_pg.sql("SELECT 1 FROM audit_log WHERE event_time < '2026-10-01' AND event_time >= '2026-09-01'")
+    assert not on_pg.sql("SELECT 1 FROM audit_log WHERE event_time >= '2026-08-31 19:00+00' AND event_time < '2026-09-30 19:00+00'")
     csv_rows = admin_client.get("/api/admin/archives/chats/2026-09/csv").content.decode("utf-8-sig").splitlines()
     assert len(csv_rows) == 5 and {e["action"] for e in audit_events()} >= {"ARCHIVE_CREATED", "ARCHIVE_VERIFIED", "ARCHIVE_DELETED"}
 
@@ -368,10 +368,10 @@ def test_a_failed_archive_delete_leaves_nothing_half_deleted(on_pg, admin_client
     monkeypatch.setattr(pg_audit, "DELETE_BATCH", 3)
     on_pg.sql("""CREATE FUNCTION refuse_for_test() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
         IF TG_TABLE_NAME = 'chat_sessions' THEN
-            IF OLD.session_id = (SELECT max(session_id) FROM chat_sessions WHERE to_char(updated_at, 'YYYY-MM') = '2026-09')
+            IF OLD.session_id = (SELECT max(session_id) FROM chat_sessions WHERE to_char(updated_at AT TIME ZONE 'Asia/Karachi', 'YYYY-MM') = '2026-09')
             THEN RAISE EXCEPTION 'refused by test'; END IF;
         ELSE
-            IF OLD.audit_id = (SELECT max(audit_id) FROM audit_log WHERE event_time >= '2026-09-01' AND event_time < '2026-10-01')
+            IF OLD.audit_id = (SELECT max(audit_id) FROM audit_log WHERE event_time >= '2026-08-31 19:00+00' AND event_time < '2026-09-30 19:00+00')
             THEN RAISE EXCEPTION 'refused by test'; END IF;
         END IF;
         RETURN OLD; END $f$""")
