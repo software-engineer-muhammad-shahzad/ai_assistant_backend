@@ -51,7 +51,7 @@ def test_uploading_the_same_name_again_replaces_the_document(admin_client, inlin
     rows = db.documents()
     assert list(rows) == ["ladders.txt"] and rows["ladders.txt"]["status"] == "READY" and rows["ladders.txt"]["doc_id"] != first
     assert len(audit_events("DOC_REPLACE")) == 2 and len(audit_events("DOC_UPLOAD")) == 1
-    assert db.count("pt_document_chunks") == rows["ladders.txt"]["chunk_count"]
+    assert db.count("document_chunks") == rows["ladders.txt"]["chunk_count"]
 
 
 def test_rejected_files_are_explained(admin_client, inline_worker, monkeypatch, audit_events):
@@ -98,7 +98,7 @@ def test_delete_removes_the_row_the_chunks_and_a_managed_file(admin_client, db, 
     assert admin_client.get("/api/documents").json()[0]["can_reindex"] is True      # the file is still there
     r = admin_client.delete(f"/api/documents/{doc_id}")
     assert r.json() == {"deleted": True, "file_removed": True} and not path.exists()
-    assert db.count("pt_documents") == 0 and db.count("pt_document_chunks") == 0   # chunks went with the document
+    assert db.count("documents") == 0 and db.count("document_chunks") == 0   # chunks went with the document
     assert audit_events("DOC_DELETE")[0]["details"]["file_name"] == "old.txt"
     assert admin_client.delete(f"/api/documents/{doc_id}").status_code == 404
 
@@ -185,6 +185,7 @@ def full_error(text="ORA-12954: The request exceeds the maximum allowed database
     return oracledb.DatabaseError(text)
 
 
+@pytest.mark.oracle26ai
 @pytest.mark.parametrize("text", ["ORA-12954: The request exceeds the maximum allowed database size of 12 GB.",
                                   "ORA-20000: Oracle Text error:\nDRG-50857: oracle error\nORA-12954: limit"])
 def test_ora_12954_marks_the_document_failed_with_a_clear_message(admin_client, inline_worker, db, monkeypatch, text):
@@ -192,20 +193,34 @@ def test_ora_12954_marks_the_document_failed_with_a_clear_message(admin_client, 
     admin_client.post("/api/documents/upload", files=files("big.txt"))
     row = db.documents()["big.txt"]
     assert row["status"] == "FAILED" and row["error_message"] == MESSAGE_FULL
-    assert db.count("pt_document_chunks") == 0                                      # nothing half-saved
+    assert db.count("document_chunks") == 0                                      # nothing half-saved
     assert admin_client.get("/api/documents").json()[0]["error_message"] == MESSAGE_FULL
 
 
+@pytest.mark.oracle26ai
 def test_another_oracle_error_keeps_its_own_message(admin_client, inline_worker, db, monkeypatch):
     monkeypatch.setattr(oracle_documents, "_insert_chunks", lambda *a, **k: (_ for _ in ()).throw(oracledb.DatabaseError("ORA-01653: unable to extend table")))
     admin_client.post("/api/documents/upload", files=files("x.txt"))
     assert db.documents()["x.txt"]["error_message"].startswith("DatabaseError: ORA-01653")
 
 
+@pytest.mark.oracle26ai
 def test_upload_is_rejected_at_once_when_even_the_first_row_does_not_fit(admin_client, user_client, inline_worker, monkeypatch):
     monkeypatch.setattr(oracle_documents, "_insert_document", lambda *a, **k: (_ for _ in ()).throw(full_error()))
     assert admin_client.post("/api/documents/upload", files=files("a.txt")).json()["rejected"][0]["reason"] == MESSAGE_FULL
     assert user_client.post("/api/my/documents", files=files("b.txt")).json()["rejected"][0]["reason"] == MESSAGE_FULL
+
+
+def test_another_database_error_keeps_its_own_message(admin_client, inline_worker, db, monkeypatch):
+    import psycopg
+
+    from backend.storage.postgres import documents as postgres_documents
+    monkeypatch.setattr(postgres_documents, "_insert_chunks",
+                        lambda *a, **k: (_ for _ in ()).throw(psycopg.errors.DiskFull("could not extend file")))
+    admin_client.post("/api/documents/upload", files=files("x.txt"))
+    row = db.documents()["x.txt"]
+    assert row["status"] == "FAILED" and row["error_message"].startswith("DiskFull: could not extend file")
+    assert db.count("document_chunks") == 0                                          # nothing half-saved
 
 
 # ------------------------------------------------------------------ users' own documents
@@ -225,7 +240,7 @@ def test_a_user_uploads_lists_and_deletes_a_document(make_user, login, inline_wo
     assert expires["file_name"] == "notes.txt"
     r = client.delete(f"/api/my/documents/{row['doc_id']}")
     assert r.json() == {"deleted": True, "file_removed": True} and not stored.exists()
-    assert db.count("pt_documents") == 0 and db.count("pt_document_chunks") == 0
+    assert db.count("documents") == 0 and db.count("document_chunks") == 0
     assert client.delete(f"/api/my/documents/{row['doc_id']}").status_code == 404
     assert [e["action"] for e in audit_events() if e["action"].startswith("DOC_")] == ["DOC_DELETE", "DOC_UPLOAD"]
 

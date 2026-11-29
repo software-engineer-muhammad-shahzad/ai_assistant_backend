@@ -60,7 +60,7 @@ def test_an_expired_attachment_is_reported(user_client, index_text, fake_llm, db
     index_text("old.txt", CERT, owner="e1001", expires_at=utcnow() + timedelta(days=1))
     fake_llm.say("ok")
     sid = kind(ask(user_client, "what is in this document", attached_file_name="old.txt"), "session")[0]["session_id"]
-    db.execute("UPDATE pt_documents SET expires_at = :t WHERE file_name = 'old.txt'", {"t": utcnow() - timedelta(days=1)})
+    db.execute("UPDATE documents SET expires_at = %(t)s WHERE file_name = 'old.txt'", {"t": utcnow() - timedelta(days=1)})
     assert user_client.get(f"/api/chats/{sid}").json()["attached"]["state"] == "expired"
 
 
@@ -68,6 +68,6 @@ def test_the_upload_status_endpoint_shows_the_progress_and_the_document_id(user_
     index_text("p.txt", CERT, owner="e1001")
     status = user_client.get("/api/my/documents/status?file_name=p.txt").json()
     assert status["state"] == "ready" and status["doc_id"] == db.documents()["p.txt"]["doc_id"]
-    db.execute("UPDATE pt_documents SET status = 'PENDING' WHERE file_name = 'p.txt'")
+    db.execute("UPDATE documents SET status = 'PENDING' WHERE file_name = 'p.txt'")
     assert user_client.get("/api/my/documents/status?file_name=p.txt").json()["state"] == "reading"
     assert user_client.get("/api/my/documents/status?file_name=nothing.txt").status_code == 404

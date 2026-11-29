@@ -26,11 +26,11 @@ def test_health_is_open_and_the_rest_is_for_administrators(anon, user_client, ad
 
 
 def test_health_db_counts_the_stored_documents_and_chunks(admin_client, index_text, db):
-    assert admin_client.get("/api/health/db").json() == {"backend": "oracle", "database": "connected", "documents": 0, "chunks": 0}
+    assert admin_client.get("/api/health/db").json() == {"backend": "postgres", "database": "connected", "documents": 0, "chunks": 0}
     index_text("a.txt", "First document text about safety. " * 5)
     index_text("b.txt", "Second document text about ladders. " * 5)
     body = admin_client.get("/api/health/db").json()
-    assert body["documents"] == 2 and body["chunks"] == db.count("pt_document_chunks") >= 2
+    assert body["documents"] == 2 and body["chunks"] == db.count("document_chunks") >= 2
 
 
 def test_health_ollama_checks_the_embedding_size(admin_client, fake_embed, monkeypatch):
@@ -44,6 +44,13 @@ def test_health_ollama_checks_the_embedding_size(admin_client, fake_embed, monke
 
 # ------------------------------------------------------------------ database storage monitor
 
+def fixed_disk(monkeypatch, folder, free, total=100 * 1024 ** 3):
+    """The disk of the PostgreSQL data folder as the tests want it (the report measures it with shutil.disk_usage)."""
+    from backend.storage.postgres import monitor
+    monkeypatch.setattr(settings, "pg_data_dir", str(folder))
+    monkeypatch.setattr(monitor.shutil, "disk_usage", lambda path: (total, total - free, free))
+
+@pytest.mark.oracle26ai
 def test_the_storage_report_adds_up(admin_client, index_text):
     index_text("a.txt", "Some text for the storage report. " * 20)
     r = admin_client.get("/api/admin/storage")
@@ -59,15 +66,15 @@ def test_the_storage_report_adds_up(admin_client, index_text):
     assert next(b for b in j["breakdown"] if b["key"] == "DOCUMENT_CHUNKS")["bytes"] > 0
 
 
-def test_the_estimate_of_how_much_more_fits(admin_client, index_text, db):
+def test_the_estimate_of_how_much_more_fits(admin_client, index_text, db, monkeypatch, tmp_path):
+    fixed_disk(monkeypatch, tmp_path, free=50 * GB)
     index_text("a.txt", "Some text for the storage report. " * 20)
     j = admin_client.get("/api/admin/storage").json()
     chunks = j["chunks"]
-    assert chunks["count"] == db.count("pt_document_chunks") and chunks["pages_indexed"] == 1
+    assert chunks["count"] == db.count("document_chunks") and chunks["pages_indexed"] == 1
     by_key = {b["key"]: b["bytes"] for b in j["breakdown"]}
     assert chunks["avg_bytes_per_chunk"] == round((by_key["DOCUMENT_CHUNKS"] + by_key["TEXT_INDEX"]) / chunks["count"])
-    remaining = 12 * GB - j["used_bytes"]
-    assert j["estimate"]["more_chunks"] == int(remaining / (by_key["DOCUMENT_CHUNKS"] + by_key["TEXT_INDEX"]) * chunks["count"])
+    assert j["estimate"]["more_chunks"] == int(50 * GB / ((by_key["DOCUMENT_CHUNKS"] + by_key["TEXT_INDEX"]) / chunks["count"]))
     assert j["estimate"]["more_pages"] == int(j["estimate"]["more_chunks"] / chunks["chunks_per_page"])
 
 
@@ -76,6 +83,7 @@ def test_with_no_chunks_there_is_no_estimate(admin_client):
     assert j["chunks"]["count"] == 0 and j["chunks"]["avg_bytes_per_chunk"] is None and j["estimate"] == {"more_chunks": None, "more_pages": None}
 
 
+@pytest.mark.oracle26ai
 def test_the_limit_setting_changes_the_percentage(admin_client, monkeypatch):
     monkeypatch.setattr(settings, "db_storage_limit_gb", 1)
     j = admin_client.get("/api/admin/storage").json()
@@ -86,13 +94,14 @@ def test_only_administrators_see_the_storage(user_client, anon):
     assert user_client.get("/api/admin/storage").status_code == 403 and anon.get("/api/admin/storage").status_code == 401
 
 
-def test_above_the_warning_level_one_audit_event_is_written_per_day(admin_client, monkeypatch, audit_events):
+def test_above_the_warning_level_one_audit_event_is_written_per_day(admin_client, monkeypatch, tmp_path, audit_events):
+    fixed_disk(monkeypatch, tmp_path, free=50 * GB)                                     # 50 of 100 GB free
     assert admin_client.get("/api/admin/storage").json()["warning"] is False and audit_events("STORAGE_WARNING") == []
-    monkeypatch.setattr(settings, "db_storage_warn_percent", 0.0001)                    # any usage is above this
+    monkeypatch.setattr(settings, "pg_disk_warn_free_percent", 99.9)                    # less than that is free
     assert admin_client.get("/api/admin/storage").json()["warning"] is True
     first = audit_events("STORAGE_WARNING")
     assert len(first) == 1 and first[0]["username"] == "system" and first[0]["target_type"] == "STORAGE"
-    assert first[0]["details"]["limit_gb"] == 12 and first[0]["details"]["percent_used"] > 0
+    assert first[0]["details"]["warn_free_percent"] == 99.9 and first[0]["details"]["disk_free_percent"] == 50.0
     admin_client.get("/api/admin/storage")
     assert len(audit_events("STORAGE_WARNING")) == 1                                    # opening the page again: still one
     assert maintenance.check_storage() == 0                                             # the daily job: already logged today
@@ -104,18 +113,19 @@ def test_above_the_warning_level_one_audit_event_is_written_per_day(admin_client
     assert len(audit_events("STORAGE_WARNING")) == 2
 
 
-def test_the_daily_job_writes_the_warning_when_needed(monkeypatch, audit_events):
-    monkeypatch.setattr(settings, "db_storage_warn_percent", 0.0001)
+def test_the_daily_job_writes_the_warning_when_needed(monkeypatch, tmp_path, audit_events):
+    fixed_disk(monkeypatch, tmp_path, free=50 * GB)
+    monkeypatch.setattr(settings, "pg_disk_warn_free_percent", 99.9)
     assert maintenance.check_storage() == 1 and maintenance.check_storage() == 0
     assert len(audit_events("STORAGE_WARNING")) == 1
 
 
 def test_a_failing_warning_never_breaks_the_report(admin_client, monkeypatch):
-    monkeypatch.setattr(settings, "db_storage_warn_percent", 0.0001)
     monkeypatch.setattr(storage_usage, "check_and_warn", lambda data=None: (_ for _ in ()).throw(RuntimeError("audit down")))
     assert admin_client.get("/api/admin/storage").status_code == 200
 
 
+@pytest.mark.oracle26ai
 def test_the_storage_full_message_names_the_limit():
     assert str(StorageFull(12)) == "Database storage limit reached (Oracle Free 12 GB). Contact the administrator."
     assert "Oracle Free 20 GB" in str(StorageFull(20))
@@ -140,14 +150,14 @@ def test_invalid_settings_fall_back_with_a_message():
                  "DB_STORAGE_WARN_PERCENT must be above 0", "ANSWER_LANGUAGE 'klingon' is not valid",
                  "SEARCH_MODE 'magic' is not valid", "OLLAMA_TIMEOUT_SECONDS must be above 0"):
         assert text in out, text
-    assert out.strip().splitlines()[-1] == "low 3 12.0 70.0 english hybrid 900.0 oracle"
+    assert out.strip().splitlines()[-1] == "low 3 12.0 70.0 english hybrid 900.0 postgres"
 
 
 def test_valid_settings_are_read_from_the_environment():
     code, out = config_output(THINK_LEVEL="HIGH", FOLLOWUP_SUGGESTIONS="0", DB_STORAGE_LIMIT_GB="20",
                               DB_STORAGE_WARN_PERCENT="80", ANSWER_LANGUAGE="SAME_AS_QUESTION", SEARCH_MODE="vector",
                               OLLAMA_TIMEOUT_SECONDS="900")
-    assert code == 0 and out.strip().splitlines()[-1] == "high 0 20.0 80.0 same_as_question vector 900.0 oracle"
+    assert code == 0 and out.strip().splitlines()[-1] == "high 0 20.0 80.0 same_as_question vector 900.0 postgres"
 
 
 @pytest.mark.parametrize("env,message", [
@@ -184,4 +194,4 @@ def test_the_password_is_only_required_when_postgres_is_selected():
 def test_invalid_postgres_pool_settings_fall_back_with_a_message():
     code, out = pg_output(PG_PORT="99999", PG_POOL_MIN="0", PG_POOL_MAX="0")
     assert code == 0 and "PG_PORT must be between" in out and "PG_POOL_MIN must be at least 1" in out
-    assert out.strip().splitlines()[-1] == "oracle localhost 5432 safety_ai safety_app 1 10"
+    assert out.strip().splitlines()[-1] == "postgres localhost 5432 safety_ai safety_app 1 10"

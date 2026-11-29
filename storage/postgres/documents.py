@@ -21,6 +21,11 @@ def vector_of(values) -> Vector:
     return Vector([float(x) for x in values])
 
 
+def _clean(value):
+    """Text without NUL characters (PostgreSQL refuses them; a damaged PDF can contain them). Other values unchanged."""
+    return value.replace("\x00", "") if isinstance(value, str) else value
+
+
 def _find_existing(cur, file_path: str, source_type: str, owner_user: str | None):
     """Rows for the same file_path + source_type + owner_user: (doc_id, file_hash, status)."""
     sql = "SELECT doc_id, file_hash, status FROM documents WHERE file_path = %(p)s AND source_type = %(s)s AND "
@@ -42,7 +47,7 @@ def _insert_document(cur, file_path: str, file_name: str, file_type: str, file_h
 
 
 def _insert_chunks(cur, doc_id: int, chunks, vectors) -> None:
-    rows = [(doc_id, index, page_number, text, vector_of(vector))
+    rows = [(doc_id, index, page_number, _clean(text), vector_of(vector))
             for index, ((page_number, text), vector) in enumerate(zip(chunks, vectors))]
     sql = ("INSERT INTO document_chunks (doc_id, chunk_index, page_number, chunk_text, embedding) "
            "VALUES (%s, %s, %s, %s, %s)")
@@ -55,6 +60,8 @@ class PostgresDocumentStore(DocumentStore):
 
     def mark_pending(self, file_path, file_name, file_type, file_hash, source_type, owner_user, expires_at,
                      origin="UPLOADS"):
+        file_path, file_name, file_type, file_hash, owner_user = map(
+            _clean, (file_path, file_name, file_type, file_hash, owner_user))
         with transaction() as conn:
             cur = conn.cursor()
             existing = _find_existing(cur, file_path, source_type, owner_user)
@@ -72,6 +79,8 @@ class PostgresDocumentStore(DocumentStore):
 
     def begin_ingest(self, file_path, file_name, file_type, file_hash, source_type, owner_user,
                      expires_at, force) -> IngestStart:
+        file_path, file_name, file_type, file_hash, owner_user = map(
+            _clean, (file_path, file_name, file_type, file_hash, owner_user))
         with transaction() as conn:
             cur = conn.cursor()
             existing = _find_existing(cur, file_path, source_type, owner_user)
@@ -101,7 +110,7 @@ class PostgresDocumentStore(DocumentStore):
     def mark_failed(self, doc_id, message) -> None:
         with transaction() as conn:
             conn.execute("UPDATE documents SET status = 'FAILED', error_message = %s WHERE doc_id = %s",
-                         (message[:MAX_ERROR_CHARS], doc_id))
+                         (_clean(message)[:MAX_ERROR_CHARS], doc_id))
 
     def unfinished(self) -> list[dict]:
         with transaction() as conn:

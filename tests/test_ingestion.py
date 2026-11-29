@@ -210,19 +210,17 @@ def test_a_new_file_is_indexed(index_text, db):
     assert (result.status, result.chunks) == ("INDEXED", result.chunks) and result.chunks >= 1
     row = db.documents()["ladders.txt"]
     assert row["status"] == "READY" and row["chunk_count"] == result.chunks and row["page_count"] == 1
-    assert db.count("pt_document_chunks") == result.chunks
+    assert db.count("document_chunks") == result.chunks
     assert row["source_type"] == "KNOWLEDGE" and row["owner_user"] is None
 
 
-def test_chunks_are_numbered_and_keep_pages(tmp_path, db):
+def test_chunks_are_numbered_and_keep_pages(tmp_path, pg):
     import docx
     document = docx.Document()
     document.add_paragraph("Paragraph about hot work permits. " * 60)
     document.save(tmp_path / "t.docx")
     pipeline.ingest_file(tmp_path / "t.docx")
-    from backend.storage.oracle.connection import get_connection
-    with get_connection() as conn:
-        rows = conn.cursor().execute("SELECT chunk_index, page_number FROM pt_document_chunks ORDER BY chunk_index").fetchall()
+    rows = pg.sql("SELECT chunk_index, page_number FROM document_chunks ORDER BY chunk_index")
     assert [r[0] for r in rows] == list(range(len(rows))) and {r[1] for r in rows} == {1}
 
 
@@ -232,7 +230,7 @@ def test_the_same_file_is_skipped_unless_forced_or_changed(index_text, db):
     assert again.status == "SKIPPED" and "already indexed" in again.message
     assert index_text("a.txt", TEXT, force=True).status == "INDEXED"
     assert index_text("a.txt", TEXT + " A new sentence.").status == "INDEXED"       # changed content
-    assert len(db.documents()) == 1 and db.count("pt_document_chunks") == db.documents()["a.txt"]["chunk_count"]
+    assert len(db.documents()) == 1 and db.count("document_chunks") == db.documents()["a.txt"]["chunk_count"]
 
 
 def test_user_uploads_keep_owner_and_expiry(index_text, db):
@@ -241,7 +239,7 @@ def test_user_uploads_keep_owner_and_expiry(index_text, db):
     row = db.documents()["mine.txt"]
     assert (row["source_type"], row["owner_user"]) == ("USER_UPLOAD", "e1001")
     index_text("mine.txt", TEXT, owner="e1002")                                   # same file, other owner: its own row
-    assert db.count("pt_documents") == 2
+    assert db.count("documents") == 2
 
 
 def test_files_that_cannot_be_indexed_end_as_failed(tmp_path, db):
@@ -251,7 +249,7 @@ def test_files_that_cannot_be_indexed_end_as_failed(tmp_path, db):
     assert result.status == "FAILED" and "No text could be extracted" in result.message
     row = db.documents()["blank.txt"]
     assert row["status"] == "FAILED" and "No text" in row["error_message"] and row["chunk_count"] is None
-    assert db.count("pt_document_chunks") == 0
+    assert db.count("document_chunks") == 0
     missing = pipeline.ingest_file(tmp_path / "gone.txt")
     assert missing.status == "FAILED" and "File not found" in missing.message and "gone.txt" not in db.documents()
     bad = tmp_path / "bad.txt"
@@ -266,7 +264,7 @@ def test_a_failing_embedding_leaves_no_half_saved_document(tmp_path, monkeypatch
     monkeypatch.setattr(llm.ollama_client, "embed", lambda **k: (_ for _ in ()).throw(ConnectionError("Ollama is down")))
     result = pipeline.ingest_file(path)
     assert result.status == "FAILED" and "EmbeddingError" in result.message
-    assert db.documents()["e.txt"]["status"] == "FAILED" and db.count("pt_document_chunks") == 0
+    assert db.documents()["e.txt"]["status"] == "FAILED" and db.count("document_chunks") == 0
 
 
 def test_mark_pending_shows_a_waiting_file(tmp_path, db):
@@ -275,7 +273,7 @@ def test_mark_pending_shows_a_waiting_file(tmp_path, db):
     pipeline.mark_pending(path)
     assert db.documents()["p.txt"]["status"] == "PENDING"
     pipeline.mark_pending(path)                                                    # again: still one row
-    assert db.count("pt_documents") == 1
+    assert db.count("documents") == 1
     assert pipeline.ingest_file(path).status == "INDEXED" and db.documents()["p.txt"]["status"] == "READY"
     pipeline.mark_pending(path)                                                    # READY with the same content: untouched
     assert db.documents()["p.txt"]["status"] == "READY"

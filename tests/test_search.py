@@ -13,7 +13,6 @@ from backend.features.search import search as search_mod
 from backend.features.search import selection
 from backend.features.search.search import build_text_query, get_chunk, keyword_search, search_by_mode, search_chunks
 from backend.storage import keywords
-from backend.storage.oracle.connection import get_connection
 
 from fakes import text_vector
 
@@ -29,9 +28,10 @@ def corpus(index_text):
         assert index_text(name, text).status == "INDEXED"
 
 
-def sql(statement, **binds):
+def oracle_sql(statement):
+    from backend.storage.oracle.connection import get_connection
     with get_connection() as conn:
-        conn.cursor().execute(statement, binds)
+        conn.cursor().execute(statement)
         conn.commit()
 
 
@@ -54,6 +54,7 @@ def test_search_terms_are_limited():
     assert len(keywords.search_terms(" ".join(f"word{i}" for i in range(100)))) == keywords.MAX_QUERY_TERMS == 24
 
 
+@pytest.mark.oracle26ai
 def test_the_keyword_query_cannot_be_broken_by_the_question():
     assert build_text_query("what are the source of noise?") == "{source} ACCUM {noise}"
     assert build_text_query("the of and") is None
@@ -108,15 +109,16 @@ def test_keyword_search_handles_urdu_acronyms_and_odd_characters(corpus, index_t
     assert keyword_search("the of and", 5) == []                                            # nothing to search for
 
 
+@pytest.mark.oracle26ai
 def test_when_the_text_index_is_missing_the_vector_search_still_works(corpus):
-    sql("DROP INDEX pt_idx_chunks_text")
+    oracle_sql("DROP INDEX pt_idx_chunks_text")
     try:
         assert keyword_search("ladders", 5) == []                                           # logged, not raised
         hybrid = search_by_mode("ladders inspected", 5, "hybrid")
         assert hybrid and hybrid[0]["file_name"] == "ladders.txt" and hybrid[0]["keyword_rank"] is None
     finally:
         from schema import TEXT_INDEX
-        sql(TEXT_INDEX)
+        oracle_sql(TEXT_INDEX)
 
 
 # ------------------------------------------------------------------ hybrid
@@ -177,13 +179,13 @@ def test_knowledge_is_for_everyone_and_user_files_only_for_their_owner(index_tex
     assert keyword_only == {"kb.txt"}
 
 
-def test_only_ready_unexpired_documents_are_searched(index_text):
+def test_only_ready_unexpired_documents_are_searched(index_text, db):
     index_text("ready.txt", "Welding screens protect other workers. " * 3)
     for name in ("pending.txt", "failed.txt", "expired.txt"):
         index_text(name, "Welding screens protect other workers. " * 3, owner="e1001", expires_at=utcnow() + timedelta(days=5))
-    sql("UPDATE pt_documents SET status = 'PENDING' WHERE file_name = 'pending.txt'")
-    sql("UPDATE pt_documents SET status = 'FAILED' WHERE file_name = 'failed.txt'")
-    sql("UPDATE pt_documents SET expires_at = :t WHERE file_name = 'expired.txt'", t=utcnow() - timedelta(minutes=1))
+    db.execute("UPDATE documents SET status = 'PENDING' WHERE file_name = 'pending.txt'")
+    db.execute("UPDATE documents SET status = 'FAILED' WHERE file_name = 'failed.txt'")
+    db.execute("UPDATE documents SET expires_at = %(t)s WHERE file_name = 'expired.txt'", {"t": utcnow() - timedelta(minutes=1)})
     for mode in ("vector", "keyword", "hybrid"):
         assert {r["file_name"] for r in search_by_mode("welding screens", 10, mode, "e1001")} == {"ready.txt"}, mode
 
@@ -230,7 +232,7 @@ def reasons(result):
 
 
 def test_nothing_is_used_when_nothing_is_good_enough():
-    result = select([cand(1, vs=0.30, vr=1), cand(2, vs=0.20, vr=2, ks=5.0, kr=1)])
+    result = select([cand(1, vs=0.30, vr=1), cand(2, vs=0.20, vr=2, ks=0.05, kr=1)])
     assert result.chunks == [] and result.answers_because is None and result.best_vector == 0.30
     assert {r["decision"] for r in result.report} == {"DROPPED"} and {r["reason"] for r in result.report} == {"below minimum"}
     assert select([]).chunks == [] and select([]).fetched == 0
@@ -253,9 +255,9 @@ def test_the_cutoff_never_goes_below_the_minimum_similarity():
 
 
 def test_exact_keywords_can_answer_when_the_vectors_are_weak():
-    result = select([cand(1, index=0, vs=0.30, vr=1, ks=55.0, kr=1), cand(2, index=3, vs=0.28, vr=2, ks=40.0, kr=2),
-                     cand(3, index=6, vs=0.27, vr=3, ks=10.0, kr=3)])
-    assert result.answers_because == "keyword" and result.top_keyword == 55.0
+    result = select([cand(1, index=0, vs=0.30, vr=1, ks=0.55, kr=1), cand(2, index=3, vs=0.28, vr=2, ks=0.40, kr=2),
+                     cand(3, index=6, vs=0.27, vr=3, ks=0.05, kr=3)])
+    assert result.answers_because == "keyword" and result.top_keyword == 0.55
     assert result.cutoff == pytest.approx(settings.min_similarity)                 # the vectors are below it: nothing is kept by vector
     kept = {k for k, (d, _) in reasons(result).items() if d == "KEPT"}
     assert kept == {(1, 0), (1, 3)}                                                           # the top KEYWORD_KEEP_TOP = 2
@@ -263,7 +265,7 @@ def test_exact_keywords_can_answer_when_the_vectors_are_weak():
 
 
 def test_vector_and_keyword_together():
-    result = select([cand(1, vs=0.70, vr=1, ks=80.0, kr=1)])
+    result = select([cand(1, vs=0.70, vr=1, ks=0.80, kr=1)])
     assert result.answers_because == "vector+keyword" and reasons(result)[(1, 0)] == ("KEPT", "vector + keyword top 2")
 
 

@@ -1,13 +1,26 @@
-"""Migration of the chatbot's data from Oracle to PostgreSQL (same IDs). Step 4d-1: the READ-ONLY check.
+"""Migration of the chatbot's data from Oracle to PostgreSQL (same IDs).
 
-    python -m backend.storage.migrate_oracle_to_postgres check       (works while DB_BACKEND=oracle)
-    python -m backend.storage.migrate_oracle_to_postgres run         (not implemented yet)
-    python -m backend.storage.migrate_oracle_to_postgres verify      (not implemented yet)
+    python -m backend.storage.migrate_oracle_to_postgres check            read-only readiness report
+    python -m backend.storage.migrate_oracle_to_postgres run [--reset]    copy everything into PostgreSQL
+    python -m backend.storage.migrate_oracle_to_postgres verify           read-only comparison of the two databases
 
-`check` reads both databases and prints a report; exit code 0 = READY, 1 = something blocks the later "run".
+All work while DB_BACKEND=oracle.
 
-It never writes: every statement it sends goes through _query(), which accepts only SELECT and SHOW. No password or secret is printed (error texts are scrubbed), and no row
-content is shown: only counts, ids and times.
+`check` reads both databases and prints a report; exit code 0 = READY, 1 = something blocks "run".
+
+`run` refuses (exit code 1) when DB_BACKEND is not "oracle", when the backend answers on localhost:8000, when the check
+finds a blocker, or when a PostgreSQL table has rows and --reset is not given. It copies the 8 tables in ONE PostgreSQL
+transaction (everything or nothing), keeps every id, and commits only if Oracle did not change meanwhile and every row
+arrived. --reset empties the 8 PostgreSQL tables inside that same transaction. Each identity then restarts at the larger
+of Oracle's next value and the highest copied id + 1, so an id that Oracle already gave out is never used again.
+
+`verify` compares every row and column (after the known conversions), the identities, the search indexes and the answers
+of both storage backends to the same queries; exit code 0 = identical, 1 = differences. It prints ids and column names,
+never values.
+
+Oracle is only READ: every statement sent to it goes through _query(), which accepts only SELECT and SHOW. `check` and
+`verify` read PostgreSQL the same way (verify also calls the read methods of both storage backends). No password or secret is printed (error texts are scrubbed), and no row content is shown: only
+counts, ids and times.
 
 The Oracle table names come from backend/storage/oracle/tables.py at the time of the call (the tests point them at their
 scratch tables); PostgreSQL is reached with the PG_* settings through backend/storage/postgres/connection.py.
@@ -18,8 +31,12 @@ import argparse
 import json
 import statistics
 import sys
+import time
+import urllib.error
+import urllib.request
+from array import array
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from backend.core.config import settings
 from backend.storage.oracle import tables as T
@@ -53,6 +70,36 @@ SERVER_CLOCK_COLUMNS = ("documents.uploaded_at", "documents.indexed_at", "docume
 UPLOAD_ACTIONS = ("DOC_UPLOAD", "DOC_REPLACE", "DOC_REINDEX")      # the audit actions that (re)create a document row
 TEXT_TYPES = ("VARCHAR2", "NVARCHAR2", "CHAR", "NCHAR", "CLOB", "NCLOB")
 EMBEDDING_DIMENSIONS = 1024
+
+APP_HEALTH_URL = "http://localhost:8000/api/health"
+APP_CHECK_SECONDS = 3
+BATCH = 500                     # rows read from Oracle and inserted at a time
+# the order of the copy (parents before children)
+COPY_ORDER = ("departments", "app_users", "user_permissions", "audit_log", "chat_sessions", "chat_messages",
+              "documents", "document_chunks")
+# the columns that are copied (chunk_tsv is filled by PostgreSQL itself)
+COPY_COLUMNS = {
+    "departments": ("department_id", "name", "is_active"),
+    "app_users": ("user_id", "username", "first_name", "last_name", "employee_no", "department_id", "designation",
+                  "password_hash", "role", "is_active", "must_change_password", "password_changed_at", "failed_attempts",
+                  "locked_until", "account_expires_at", "created_by", "created_at", "updated_at", "last_login_at", "notes"),
+    "user_permissions": ("grant_id", "user_id", "permission", "granted_by", "granted_at", "valid_from", "valid_until",
+                         "reason", "revoked_at", "revoked_by"),
+    "audit_log": ("audit_id", "event_time", "user_id", "username", "user_role", "action", "target_type", "target_id",
+                  "success", "details", "ip_address", "user_agent"),
+    "chat_sessions": ("session_id", "user_id", "title", "created_at", "updated_at", "is_deleted", "attached_file_name",
+                      "search_in"),
+    "chat_messages": ("message_id", "session_id", "role", "content", "search_query", "used_sources", "other_sources",
+                      "followups", "answer_found", "model", "created_at", "scope", "scope_file_name", "search_in"),
+    "documents": ("doc_id", "file_name", "file_path", "file_type", "file_hash", "source_type", "owner_user", "status",
+                  "error_message", "page_count", "chunk_count", "uploaded_at", "indexed_at", "expires_at", "origin",
+                  "chat_session_id"),
+    "document_chunks": ("chunk_id", "doc_id", "chunk_index", "page_number", "chunk_text", "embedding", "created_at"),
+}
+BOOLEAN_COLUMNS = {"departments.is_active", "app_users.is_active", "app_users.must_change_password", "audit_log.success",
+                   "chat_sessions.is_deleted", "chat_messages.answer_found"}
+VECTOR_COLUMN = "document_chunks.embedding"
+REBUILT_INDEXES = ("idx_chunks_embedding", "idx_chunks_tsv")      # dropped before the chunks are copied, then recreated
 
 
 @dataclass
@@ -102,7 +149,7 @@ def _error(exc: BaseException) -> str:
 def _query(cur, sql: str, params=None) -> None:
     """The ONLY way this module sends a statement that touches data: anything that is not a query is refused."""
     if not sql.lstrip().upper().startswith(("SELECT", "SHOW")):
-        raise RuntimeError("the migration check may only read")
+        raise RuntimeError("this statement is not a query: the migration may only read here")
     if params is None:
         cur.execute(sql)
     else:
@@ -188,12 +235,16 @@ def _hours(delta: timedelta) -> float:
     return round(delta.total_seconds() / 3600, 2)
 
 
+def _server_offset(cur) -> float:
+    """Hours between the Oracle server clock, as SYSTIMESTAMP puts it into a TIMESTAMP column, and UTC."""
+    hours = _hours(_one(cur, "SELECT CAST(SYSTIMESTAMP AS TIMESTAMP) - SYS_EXTRACT_UTC(SYSTIMESTAMP) FROM dual"))
+    return round(hours * 4) / 4                                     # time zones are multiples of 15 minutes
+
+
 def _time_zones(report: Report, cur, columns) -> None:
     database_zone, session_zone = _select(cur, "SELECT DBTIMEZONE, SESSIONTIMEZONE FROM dual")[0]
     as_asked = _hours(_one(cur, "SELECT SYSTIMESTAMP - SYS_EXTRACT_UTC(SYSTIMESTAMP) FROM dual"))
-    # what SYSTIMESTAMP puts into a TIMESTAMP column is the server's wall clock: compare that wall clock with UTC
-    stored = _hours(_one(cur, "SELECT CAST(SYSTIMESTAMP AS TIMESTAMP) - SYS_EXTRACT_UTC(SYSTIMESTAMP) FROM dual"))
-    stored = round(stored * 4) / 4                                  # time zones are multiples of 15 minutes
+    stored = _server_offset(cur)
     report.add(f"Time zone: DBTIMEZONE {database_zone}, SESSIONTIMEZONE {session_zone}")
     report.add(f"  SYSTIMESTAMP - SYS_EXTRACT_UTC(SYSTIMESTAMP)                    = {as_asked:+.2f} h")
     report.add(f"  server clock as stored in a TIMESTAMP column, compared with UTC  = {stored:+.2f} h")
@@ -463,10 +514,12 @@ def _pg_counts(report: Report, cur, columns) -> None:
             counts[name] = int(_one(cur, f"SELECT COUNT(*) FROM public.{name}"))
             report.add(f"  {name:<20} {counts[name]}")
     report.facts["pg_counts"] = counts
+    report.facts["row_blockers"] = []                   # the only blockers that "run --reset" may pass
     for name, count in counts.items():
         if count:
-            report.block(f"the PostgreSQL table {name} already has {count} row(s)",
-                         "\"run\" must refuse, unless it is started with --reset (which empties the PostgreSQL tables)")
+            what = f"the PostgreSQL table {name} already has {count} row(s)"
+            report.facts["row_blockers"].append(what)
+            report.block(what, "\"run\" refuses, unless it is started with --reset (which empties the PostgreSQL tables)")
 
 
 def _pg_urdu(report: Report, cur) -> None:
@@ -543,9 +596,9 @@ def run_plan(report: Report) -> list[str]:
     """What "run" must always do, whatever the check found."""
     offset = report.facts.get("server_offset_hours")
     return [
-        "copy in foreign-key order: departments, app_users, user_permissions, audit_log, documents, document_chunks, "
-        "chat_sessions, chat_messages",
-        "keep every id: INSERT ... OVERRIDING SYSTEM VALUE, then set each identity sequence above the highest id",
+        "copy in foreign-key order: " + ", ".join(COPY_ORDER),
+        "keep every id: INSERT ... OVERRIDING SYSTEM VALUE, then restart each identity at the larger of Oracle's next "
+        "value and the highest id + 1",
         "convert 0/1 flags to boolean, JSON text to jsonb, Oracle VECTOR to pgvector; leave chunk_tsv to PostgreSQL",
         "read every time as UTC" + (f", after subtracting {offset:+.2f} h from {', '.join(SERVER_CLOCK_COLUMNS)}" if offset else
                                     " (the server clock is UTC, so no column needs a shift)"),
@@ -580,20 +633,580 @@ def run_check() -> Report:
     return report
 
 
+# ====================================================================== run
+
+class MigrationAborted(Exception):
+    """A reason to stop "run": the open PostgreSQL transaction is rolled back."""
+
+
+def backend_is_running() -> bool:
+    """True when something answers GET /api/health on this computer (any status, or a connection that stays silent)."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(APP_HEALTH_URL, timeout=APP_CHECK_SECONDS):
+            return True
+    except urllib.error.HTTPError:
+        return True
+    except urllib.error.URLError:           # nothing is listening (refused, or no connection in time)
+        return False
+    except OSError:                         # connected, but no proper answer
+        return True
+
+
+def _without_nul(value, counter: list[int]):
+    """The value (text, or parsed JSON) without NUL characters; counter[0] counts the removed characters."""
+    if isinstance(value, str):
+        if "\x00" in value:
+            counter[0] += value.count("\x00")
+            return value.replace("\x00", "")
+        return value
+    if isinstance(value, dict):
+        return {_without_nul(k, counter): _without_nul(v, counter) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_without_nul(v, counter) for v in value]
+    return value
+
+
+def _converter(table: str, column: str, offset: timedelta, counter: list[int]):
+    """The function that turns one Oracle value into the PostgreSQL value. None (NULL) always stays None."""
+    from psycopg.types.json import Jsonb
+
+    from backend.storage.postgres.documents import vector_of
+
+    label = f"{table}.{column}"
+    if label in BOOLEAN_COLUMNS:
+        def convert(value):
+            if value not in (0, 1):
+                raise MigrationAborted(f"{label}: a flag that is neither 0 nor 1")
+            return bool(value)
+    elif (table, column) in JSON_COLUMNS:
+        def convert(value):
+            value = _text(value)
+            if isinstance(value, str):
+                value = json.loads(value)
+            return Jsonb(_without_nul(value, counter))
+    elif label == VECTOR_COLUMN:
+        convert = vector_of
+    else:
+        def convert(value):
+            value = _text(value)
+            if isinstance(value, str):
+                return _without_nul(value, counter)
+            if isinstance(value, datetime):
+                return value - offset if label in SERVER_CLOCK_COLUMNS else value
+            if isinstance(value, int):
+                return value
+            number = int(value)
+            if number != value:
+                raise MigrationAborted(f"{label}: a number that is not a whole number")
+            return number
+    return lambda value: None if value is None else convert(value)
+
+
+def _oracle_state(cur) -> dict[str, tuple]:
+    """{table: (rows, highest id)} in Oracle, now."""
+    state = {}
+    for name, _, key in TABLES:
+        count, highest = _select(cur, f"SELECT COUNT(*), MAX({key}) FROM {_names()[name]}")[0]
+        state[name] = (int(count), None if highest is None else int(highest))
+    return state
+
+
+def _oracle_next(cur) -> dict[str, int]:
+    """{table: the next value of the identity sequence in Oracle}. LAST_NUMBER can be ahead of what was really used
+    (sequence cache): ahead is safe."""
+    found = {}
+    for name, _, key in TABLES:
+        rows = _select(cur, "SELECT s.last_number FROM user_tab_identity_cols c JOIN user_sequences s "
+                            "ON s.sequence_name = c.sequence_name WHERE c.table_name = :t AND c.column_name = :c",
+                       {"t": _names()[name].upper(), "c": key.upper()})
+        if not rows:
+            raise MigrationAborted(f"no identity sequence found in Oracle for {name}.{key}")
+        found[name] = int(rows[0][0])
+    return found
+
+
+def identity_value(oracle_next: int, highest_id: int | None) -> int:
+    """The value an identity must restart at: no id that either database gave out is used again."""
+    return max(oracle_next, (highest_id or 0) + 1)
+
+
+def _copy_table(source, target, table: str, offset: timedelta, counter: list[int]) -> tuple[int, int]:
+    """Copy one table. Returns (rows read, rows inserted)."""
+    columns = COPY_COLUMNS[table]
+    key = columns[0]
+    converters = [_converter(table, column, offset, counter) for column in columns]
+    # TO_CLOB: the stored JSON text (the driver would otherwise decode a column with an IS JSON check itself)
+    selected = ", ".join(f"TO_CLOB({c}) AS {c}" if (table, c) in JSON_COLUMNS else c for c in columns)
+    insert = (f"INSERT INTO public.{table} ({', '.join(columns)}) OVERRIDING SYSTEM VALUE "
+              f"VALUES ({', '.join(['%s'] * len(columns))})")
+    source.arraysize = BATCH
+    _query(source, f"SELECT {selected} FROM {_names()[table]} ORDER BY {key}")
+    read = inserted = 0
+    while rows := source.fetchmany(BATCH):
+        converted = [tuple(convert(value) for convert, value in zip(converters, row)) for row in rows]
+        target.executemany(insert, converted)
+        read += len(rows)
+        inserted += target.rowcount
+    return read, inserted
+
+
+def _copy_everything(report: Report, reset: bool, offset: timedelta) -> dict:
+    """The whole copy in one PostgreSQL transaction. Raises (and so rolls back) on any problem."""
+    from backend.storage.oracle.connection import get_connection
+    from backend.storage.postgres.connection import transaction
+
+    result: dict = {"tables": {}, "identities": {}}
+    step = "connecting"
+    try:
+        with get_connection() as oracle, transaction() as pg:
+            source, target = oracle.cursor(), pg.cursor()
+            step = "reading the Oracle row counts"
+            before = _oracle_state(source)
+            every_table = ", ".join(f"public.{name}" for name in COPY_ORDER)
+            if reset:
+                step = "emptying the PostgreSQL tables (--reset)"
+                target.execute(f"TRUNCATE {every_table} RESTART IDENTITY CASCADE")
+            else:
+                for name in COPY_ORDER:
+                    if _one(target, f"SELECT COUNT(*) FROM public.{name}"):
+                        raise MigrationAborted(f"the PostgreSQL table {name} has rows (use --reset to replace them)")
+
+            definitions: list[str] = []
+            for table in COPY_ORDER:
+                if table == "document_chunks":
+                    step = "dropping the search indexes"
+                    found = dict(_select(target, "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' "
+                                                 "AND tablename = 'document_chunks'"))
+                    definitions = [found[name] for name in REBUILT_INDEXES]
+                    for name in REBUILT_INDEXES:
+                        target.execute(f"DROP INDEX public.{name}")
+                step = f"copying {table}"
+                counter = [0]
+                read, inserted = _copy_table(source, target, table, offset, counter)
+                result["tables"][table] = {"read": read, "inserted": inserted, "nul": counter[0]}
+            step = "recreating the search indexes"
+            for definition in definitions:
+                target.execute(definition)
+
+            step = "reading the Oracle identity sequences"
+            oracle_next = _oracle_next(source)
+            for name, _, key in TABLES:
+                step = f"restarting the identity of {name}"
+                highest = _one(target, f"SELECT MAX({key}) FROM public.{name}")
+                restart = identity_value(oracle_next[name], highest)
+                target.execute(f"ALTER TABLE public.{name} ALTER COLUMN {key} RESTART WITH {int(restart)}")
+                result["identities"][name] = (oracle_next[name], (highest or 0) + 1, restart)
+
+            step = "checking the result"
+            after = _oracle_state(source)
+            for name in COPY_ORDER:
+                if after[name] != before[name]:
+                    raise MigrationAborted(f"the Oracle table {name} changed during the copy (rows, highest id: "
+                                           f"{before[name]} -> {after[name]})")
+                count = int(_one(target, f"SELECT COUNT(*) FROM public.{name}"))
+                if count != after[name][0]:
+                    raise MigrationAborted(f"{name}: PostgreSQL has {count} rows, Oracle has {after[name][0]}")
+                result["tables"][name]["postgres"] = count
+            step = "committing"
+    except MigrationAborted as exc:
+        result["reason"] = _scrub(str(exc))
+    except Exception as exc:
+        result["reason"] = f"error while {step}: {_error(exc)}"
+    return result
+
+
+def _analyze() -> None:
+    from backend.storage.postgres.connection import transaction
+
+    with transaction() as conn:
+        for name in COPY_ORDER:
+            conn.execute(f"ANALYZE public.{name}")
+
+
+def run_migration(reset: bool = False, skip_app_check: bool = False, clock_offset_hours: float | None = None,
+                  out=print) -> int:
+    """The "run" command. Returns the exit code: 0 = committed, 1 = refused or rolled back."""
+    started = time.monotonic()
+    out(f"Migration run Oracle -> PostgreSQL ({settings.pg_host}:{settings.pg_port}, database {settings.pg_database})"
+        + ("  --reset" if reset else ""))
+
+    def refuse(reason: str) -> int:
+        out(f"REFUSED: {reason}")
+        out("Nothing was changed.")
+        return 1
+
+    if settings.db_backend != "oracle":
+        return refuse(f"DB_BACKEND is \"{settings.db_backend}\". The copy only runs while the application uses Oracle "
+                      "(DB_BACKEND=oracle); otherwise it could overwrite newer PostgreSQL data.")
+    if skip_app_check:
+        out("Backend check skipped (--skip-app-check).")
+    elif backend_is_running():
+        return refuse(f"the backend is running ({APP_HEALTH_URL} answers). Stop it (Ctrl+C in the uvicorn window), "
+                      "so that nothing changes during the copy, and start \"run\" again.")
+    else:
+        out(f"Backend check: nothing answers on {APP_HEALTH_URL}.")
+
+    report = run_check()
+    allowed = set(report.facts.get("row_blockers", [])) if reset else set()
+    blocking = [what for what, _ in report.blockers if what not in allowed]
+    summary_at = next(i for i, line in enumerate(report.lines) if line == "D. Summary")
+    out("")
+    out("Check made by \"run\":")
+    out("\n".join(report.lines[summary_at - 1:]))
+    out("")
+    if blocking:
+        rows_only = set(blocking) <= set(report.facts.get("row_blockers", []))
+        return refuse(("PostgreSQL already has rows. Use --reset to replace them. " if rows_only else
+                       "the check found a blocker. ") + "; ".join(blocking))
+    if report.facts["oracle_columns"] and any(
+            set(COPY_COLUMNS[name]) != set(report.facts["oracle_columns"][name]) for name in COPY_ORDER):
+        wrong = [name for name in COPY_ORDER if set(COPY_COLUMNS[name]) != set(report.facts["oracle_columns"][name])]
+        return refuse(f"the columns of {', '.join(wrong)} differ from the list this program copies; update it first")
+
+    measured = report.facts["server_offset_hours"]
+    hours = measured if clock_offset_hours is None else clock_offset_hours
+    out(f"Clock offset: {hours:+.2f} h is subtracted from {', '.join(SERVER_CLOCK_COLUMNS)} "
+        + (f"(--clock-offset-hours; the check measured {measured:+.2f} h)." if clock_offset_hours is not None else
+           "(measured by the check).") + " All other times are copied unchanged.")
+
+    result = _copy_everything(report, reset, timedelta(hours=hours))
+    committed = "reason" not in result
+    out("")
+    out(f"  {'table':<20}{'read':>8}{'inserted':>10}{'NULs removed':>14}")
+    for name in COPY_ORDER:
+        row = result["tables"].get(name)
+        out(f"  {name:<20}" + (f"{row['read']:>8}{row['inserted']:>10}{row['nul']:>14}" if row else "       - (not reached)"))
+    if result["identities"]:
+        out("Identity restart values (the next new id):")
+        out(f"  {'table':<20}{'Oracle next':>13}{'highest id + 1':>16}{'used':>8}")
+        for name, (oracle_value, own_value, used) in result["identities"].items():
+            out(f"  {name:<20}{oracle_value:>13}{own_value:>16}{used:>8}")
+    if committed:
+        out("Checked before the commit: Oracle unchanged during the copy, and every PostgreSQL count equals Oracle's.")
+        try:
+            _analyze()
+            out("ANALYZE done for the 8 tables.")
+        except Exception as exc:
+            out(f"WARNING: the data is committed, but ANALYZE failed: {_error(exc)}")
+    out(f"Total time: {time.monotonic() - started:.1f} s")
+    out("COMMITTED" if committed else f"ROLLED BACK: {result['reason']}  (PostgreSQL is as it was before)")
+    return 0 if committed else 1
+
+
+# ====================================================================== verify (read only)
+
+MAX_LISTED = 10                         # differences listed per table / per query
+
+
+def _expected(table: str, column: str, value, offset: timedelta):
+    """What PostgreSQL should hold for one Oracle value. Written separately from the converters of "run" on purpose."""
+    value = _text(value)
+    if value is None:
+        return None
+    label = f"{table}.{column}"
+    if label in BOOLEAN_COLUMNS:
+        return bool(value) if value in (0, 1) else value
+    if (table, column) in JSON_COLUMNS:
+        return _without_nul(json.loads(value) if isinstance(value, str) else value, [0])
+    if label == VECTOR_COLUMN:
+        return array("f", value)
+    if isinstance(value, str):
+        return _without_nul(value, [0])
+    if isinstance(value, datetime) and label in SERVER_CLOCK_COLUMNS:
+        return value - offset
+    return value
+
+
+def _actual(table: str, column: str, value):
+    if value is not None and f"{table}.{column}" == VECTOR_COLUMN:
+        return array("f", value.to_list() if hasattr(value, "to_list") else value)
+    return value
+
+
+def _differences(expected, actual, path: str = "") -> list[str]:
+    """The places where two values differ (names only, no values). True is not 1, and vectors are compared as float32."""
+    if isinstance(expected, dict) and isinstance(actual, dict):
+        found = [f"{path}.{k}".lstrip(".") + " (only on one side)" for k in sorted(set(expected) ^ set(actual), key=str)]
+        for key in expected:
+            if key in actual:
+                found += _differences(expected[key], actual[key], f"{path}.{key}".lstrip("."))
+        return found
+    if isinstance(expected, (list, tuple)) and isinstance(actual, (list, tuple)):
+        if len(expected) != len(actual):
+            return [f"{path or 'list'} (length {len(expected)} / {len(actual)})"]
+        return [d for i, (a, b) in enumerate(zip(expected, actual)) for d in _differences(a, b, f"{path}[{i}]")]
+    if isinstance(expected, array) or isinstance(actual, array):
+        same = isinstance(expected, array) and isinstance(actual, array) and expected.tobytes() == actual.tobytes()
+    elif isinstance(expected, bool) or isinstance(actual, bool):
+        same = type(expected) is type(actual) and expected == actual
+    else:
+        same = expected == actual
+    return [] if same else [path or "value"]
+
+
+def _rows(cur, sql: str):
+    _query(cur, sql)
+    while rows := cur.fetchmany(BATCH):
+        yield from rows
+
+
+def _compare_table(source, pg, table: str, offset: timedelta) -> dict:
+    """Walk both tables in id order. Returns the counts and the first MAX_LISTED differences."""
+    columns = COPY_COLUMNS[table]
+    key = columns[0]
+    selected = ", ".join(f"TO_CLOB({c}) AS {c}" if (table, c) in JSON_COLUMNS else c for c in columns)
+    result = {"oracle": 0, "postgres": 0, "missing": 0, "extra": 0, "values": 0, "listed": []}
+
+    def note(text: str) -> None:
+        if len(result["listed"]) < MAX_LISTED:
+            result["listed"].append(text)
+
+    with pg.cursor(name=f"verify_{table}") as target:       # a server-side cursor: the rows are streamed
+        source.arraysize = target.itersize = BATCH
+        left = _rows(source, f"SELECT {selected} FROM {_names()[table]} ORDER BY {key}")
+        right = _rows(target, f"SELECT {', '.join(columns)} FROM public.{table} ORDER BY {key}")
+        a, b = next(left, None), next(right, None)
+        while a is not None or b is not None:
+            if b is None or (a is not None and a[0] < b[0]):
+                result["oracle"] += 1
+                result["missing"] += 1
+                note(f"{key} {int(a[0])}: missing in PostgreSQL")
+                a = next(left, None)
+            elif a is None or b[0] < a[0]:
+                result["postgres"] += 1
+                result["extra"] += 1
+                note(f"{key} {b[0]}: only in PostgreSQL")
+                b = next(right, None)
+            else:
+                result["oracle"] += 1
+                result["postgres"] += 1
+                for column, value, other in zip(columns, a, b):
+                    try:
+                        different = _differences(_expected(table, column, value, offset), _actual(table, column, other))
+                    except (ValueError, TypeError):
+                        different = ["the Oracle value cannot be converted"]
+                    if different:
+                        result["values"] += 1
+                        note(f"{key} {b[0]}: {column} differs")
+                a, b = next(left, None), next(right, None)
+    return result
+
+
+def _storage_answers(offset: timedelta) -> list[tuple[str, int, list[str]]]:
+    """The same read queries through both storage backends: [(query, answers compared, differences)]."""
+    from backend.core.timeutil import utcnow
+    from backend.storage.oracle.audit import OracleAuditStore
+    from backend.storage.oracle.chats import OracleChatStore
+    from backend.storage.oracle.chunks import OracleChunkSearch
+    from backend.storage.oracle.connection import get_connection
+    from backend.storage.oracle.departments import OracleDepartmentStore
+    from backend.storage.oracle.documents import OracleDocumentStore
+    from backend.storage.oracle.users import OracleUserStore
+    from backend.storage.postgres.audit import PostgresAuditStore
+    from backend.storage.postgres.chats import PostgresChatStore
+    from backend.storage.postgres.chunks import PostgresChunkSearch
+    from backend.storage.postgres.departments import PostgresDepartmentStore
+    from backend.storage.postgres.documents import PostgresDocumentStore
+    from backend.storage.postgres.users import PostgresUserStore
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            users = [(int(i), n) for i, n in _select(cur, f"SELECT user_id, username FROM {_names()['app_users']} "
+                                                          "ORDER BY user_id")]
+            chunks = _select(cur, f"SELECT c.chunk_id, d.owner_user FROM {_names()['document_chunks']} c "
+                                  f"JOIN {_names()['documents']} d ON d.doc_id = c.doc_id WHERE d.status = 'READY' "
+                                  "AND (d.expires_at IS NULL OR d.expires_at > :now) ORDER BY c.chunk_id",
+                             {"now": utcnow()})
+            queries = []
+            if chunks:                                          # the first, a middle and the last searchable chunk
+                for chunk_id, owner in [chunks[i] for i in sorted({0, len(chunks) // 2, len(chunks) - 1})]:
+                    _query(cur, f"SELECT embedding FROM {_names()['document_chunks']} WHERE chunk_id = :c", {"c": chunk_id})
+                    queries.append((int(chunk_id), owner or (users[0][1] if users else None),
+                                    array("f", cur.fetchone()[0])))
+
+    now = utcnow()
+    results: list[tuple[str, int, list[str]]] = []
+
+    def compare(name: str, pairs: list[tuple[str, object, object]]) -> None:
+        found = []
+        for label, oracle_answer, postgres_answer in pairs:
+            found += [f"{label}{': ' if label else ''}{place} differs"
+                      for place in _differences(_without_nul(_listed(oracle_answer), [0]), _listed(postgres_answer))]
+        results.append((name, len(pairs), found))
+
+    oracle, postgres = OracleUserStore(), PostgresUserStore()
+    compare("users.find_by_id", [(f"user_id {i}", oracle.find_by_id(i), postgres.find_by_id(i)) for i, _ in users])
+    compare("users.list_page (page 1)", [("", oracle.list_page(None, None, None, None, now, 1, 50),
+                                          postgres.list_page(None, None, None, None, now, 1, 50))])
+    compare("departments.list_all", [("", OracleDepartmentStore().list_all(), PostgresDepartmentStore().list_all())])
+
+    oracle, postgres = OracleChatStore(), PostgresChatStore()
+    sessions, messages = [], []
+    for user_id, _ in users:
+        mine = oracle.list_sessions(user_id, 1, 100000)
+        sessions.append((f"user_id {user_id}", mine, postgres.list_sessions(user_id, 1, 100000)))
+        for session in mine[0]:
+            sid = session["session_id"]
+            messages.append((f"session_id {sid}", oracle.messages(sid), postgres.messages(sid)))
+    compare("chats.list_sessions (every user)", sessions)
+    compare("chats.messages (their chats)", messages)
+
+    filters = {"user": None, "department_id": None, "action": None, "date_from": None, "date_to": None, "success": None}
+    compare("audit.query (page 1)", [("", _parsed_details(OracleAuditStore().query(1, 50, dict(filters))),
+                                      _parsed_details(PostgresAuditStore().query(1, 50, dict(filters))))])
+
+    oracle, postgres = OracleDocumentStore(), PostgresDocumentStore()
+    visible = []
+    for user_id, username in users:
+        theirs = [dict(d) for d in oracle.list_visible(username, None)]
+        for document in theirs:
+            for column in ("uploaded_at", "indexed_at"):        # the server-clock columns, as the copy shifts them
+                if document.get(column) is not None:
+                    document[column] -= offset
+        visible.append((f"user_id {user_id}", theirs, postgres.list_visible(username, None)))
+    compare("documents.list_visible (every user)", visible)
+
+    oracle, postgres = OracleChunkSearch(), PostgresChunkSearch()
+    found: list[str] = []
+    for chunk_id, owner, vector in queries:
+        a = oracle.vector_search(vector, 5, owner)
+        b = postgres.vector_search(vector, 5, owner)
+        first = {h["chunk_id"]: h["similarity"] for h in a}
+        second = {h["chunk_id"]: h["similarity"] for h in b}
+        label = f"query = embedding of chunk_id {chunk_id}"
+        if set(first) != set(second):
+            found.append(f"{label}: different chunk ids {sorted(first)} / {sorted(second)}")
+            continue
+        found += [f"{label}: similarity of chunk_id {i} differs by more than 0.001"
+                  for i in first if abs(first[i] - second[i]) > 0.001 + 1e-9]
+        # equally similar chunks may come in either order; any other order difference counts
+        if any(abs(x["similarity"] - y["similarity"]) > 0.001 + 1e-9 for x, y in zip(a, b)):
+            found.append(f"{label}: the order differs")
+    results.append(("chunks.vector_search (stored embeddings)", len(queries), found))
+    return results
+
+
+def _parsed_details(answer: tuple[list[dict], int]) -> tuple[list[dict], int]:
+    """audit.query: Oracle hands `details` over as JSON text, PostgreSQL as parsed JSON (the application accepts both)."""
+    rows, total = answer
+    return [{**r, "details": json.loads(r["details"]) if isinstance(r["details"], str) else r["details"]}
+            for r in rows], total
+
+
+def _listed(value):
+    """Tuples as lists, so that answers of both backends are compared item by item."""
+    return [_listed(v) for v in value] if isinstance(value, tuple) else value
+
+
+def run_verify(clock_offset_hours: float | None = None, out=print) -> int:
+    """The "verify" command. Returns 0 when the two databases are identical, else 1."""
+    from backend.storage.oracle.connection import get_connection
+    from backend.storage.postgres.connection import transaction
+
+    out("Migration verify: Oracle (source) compared with PostgreSQL (target). Read only.")
+    out(f"PostgreSQL {settings.pg_host}:{settings.pg_port}, database {settings.pg_database}; "
+        f"active backend (DB_BACKEND): {settings.db_backend}")
+    total = 0
+    step = "connecting"
+    try:
+        with get_connection() as oracle, transaction() as pg:
+            source, target = oracle.cursor(), pg.cursor()
+            measured = _server_offset(source)
+            hours = measured if clock_offset_hours is None else clock_offset_hours
+            offset = timedelta(hours=hours)
+            out(f"Clock offset used for {', '.join(SERVER_CLOCK_COLUMNS)}: {hours:+.2f} h"
+                + ("" if clock_offset_hours is None else f" (--clock-offset-hours; measured {measured:+.2f} h)"))
+
+            out("")
+            out("1. Rows and values")
+            out(f"  {'table':<20}{'Oracle':>8}{'PostgreSQL':>12}{'missing':>9}{'extra':>7}{'values differ':>15}")
+            for table in COPY_ORDER:
+                step = f"comparing {table}"
+                r = _compare_table(source, pg, table, offset)
+                count = r["missing"] + r["extra"] + r["values"]
+                total += count
+                out(f"  {table:<20}{r['oracle']:>8}{r['postgres']:>12}{r['missing']:>9}{r['extra']:>7}{r['values']:>15}")
+                for line in r["listed"]:
+                    out(f"      {line}")
+                if count > len(r["listed"]):
+                    out(f"      ... and {count - len(r['listed'])} more")
+
+            out("")
+            out("2. Identities (the next new id in PostgreSQL must not be below the required value)")
+            out(f"  {'table':<20}{'Oracle next':>13}{'highest id + 1':>16}{'required':>10}{'PostgreSQL next':>17}")
+            step = "reading the identities"
+            oracle_next = _oracle_next(source)
+            for name, _, key in TABLES:
+                highest = max(_one(source, f"SELECT NVL(MAX({key}), 0) FROM {_names()[name]}"),
+                              _one(target, f"SELECT COALESCE(MAX({key}), 0) FROM public.{name}"))
+                required = identity_value(oracle_next[name], int(highest))
+                sequence = _one(target, "SELECT pg_get_serial_sequence(%s, %s)", (f"public.{name}", key))
+                last, called = _select(target, f"SELECT last_value, is_called FROM {sequence}")[0]
+                following = int(last) + (1 if called else 0)
+                ok = following >= required
+                total += 0 if ok else 1
+                out(f"  {name:<20}{oracle_next[name]:>13}{int(highest) + 1:>16}{required:>10}{following:>17}"
+                    + ("" if ok else "   TOO LOW"))
+
+            out("")
+            out("3. Search indexes (PostgreSQL)")
+            step = "checking the indexes"
+            indexes = {n for (n,) in _select(target, "SELECT indexname FROM pg_indexes WHERE schemaname = 'public' "
+                                                     "AND tablename = 'document_chunks'")}
+            for name in REBUILT_INDEXES:
+                total += 0 if name in indexes else 1
+                out(f"  {name}: {'present' if name in indexes else 'MISSING'}")
+            empty = int(_one(target, "SELECT COUNT(*) FROM public.document_chunks WHERE chunk_tsv IS NULL "
+                                     "OR (chunk_tsv = ''::tsvector AND chunk_text ~ '[[:alnum:]]')"))
+            total += 1 if empty else 0
+            out(f"  chunks without a filled chunk_tsv: {empty}")
+
+        out("")
+        out("4. The same queries through both storage backends")
+        step = "running the storage queries"
+        for name, compared, found in _storage_answers(offset):
+            total += len(found)
+            out(f"  {name:<42} compared {compared:>4}    {'same' if not found else f'{len(found)} difference(s)'}")
+            for line in found[:MAX_LISTED]:
+                out(f"      {line}")
+            if len(found) > MAX_LISTED:
+                out(f"      ... and {len(found) - MAX_LISTED} more")
+    except Exception as exc:
+        out("")
+        out(f"VERIFY FAILED while {step}: {_error(exc)}")
+        return 1
+    out("")
+    out("RESULT: IDENTICAL" if total == 0 else f"RESULT: {total} DIFFERENCE(S)")
+    return 0 if total == 0 else 1
+
+
+# ====================================================================== command line
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m backend.storage.migrate_oracle_to_postgres",
                                      description="Move the chatbot's data from Oracle to PostgreSQL.")
     parser.add_argument("command", choices=("check", "run", "verify"),
-                        help="check: read-only readiness report; run, verify: later steps")
+                        help="check: read-only readiness report; run: copy the data; verify: compare both databases")
+    parser.add_argument("--reset", action="store_true", help="run: empty the PostgreSQL tables first (same transaction)")
+    parser.add_argument("--skip-app-check", action="store_true", help="run: do not check that the backend is stopped (tests)")
+    parser.add_argument("--clock-offset-hours", type=float, metavar="N",
+                        help="run, verify: the shift of the 3 Oracle server-clock columns, instead of the measured offset")
     args = parser.parse_args(argv)
-    if args.command != "check":
-        print(f"'{args.command}' is not implemented yet. Only 'check' exists (step 4d-1).")
-        return 2
+    if args.command != "run" and (args.reset or args.skip_app_check):
+        parser.error("--reset and --skip-app-check belong to \"run\"")
+    if args.command == "check" and args.clock_offset_hours is not None:
+        parser.error("--clock-offset-hours belongs to \"run\" and \"verify\"")
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except (AttributeError, ValueError):
         pass
     try:
+        if args.command == "run":
+            return run_migration(args.reset, args.skip_app_check, args.clock_offset_hours,
+                                 out=lambda line: print(line, flush=True))
+        if args.command == "verify":
+            return run_verify(args.clock_offset_hours, out=lambda line: print(line, flush=True))
         report = run_check()
         print(report.text())
         return 0 if report.ready else 1

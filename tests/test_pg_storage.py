@@ -64,6 +64,7 @@ def test_the_backend_setting_selects_the_postgres_stores(monkeypatch):
         storage_module._build("mysql")
 
 
+@pytest.mark.oracle26ai
 def test_oracle_mode_never_imports_psycopg():
     code = "import backend.main, sys; print('psycopg' in sys.modules, 'pgvector' in sys.modules)"
     out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True,
@@ -86,6 +87,7 @@ def test_keyword_words_of_a_question():
 
 
 def test_the_keyword_gate_follows_the_backend(monkeypatch):
+    monkeypatch.setattr(settings, "db_backend", "oracle")
     assert settings.keyword_gate() == settings.keyword_min_score and settings.keyword_gate_name() == "KEYWORD_MIN_SCORE"
     monkeypatch.setattr(settings, "db_backend", "postgres")
     assert settings.keyword_gate() == settings.pg_keyword_min_rank == 0.09 and settings.keyword_gate_name() == "PG_KEYWORD_MIN_RANK"

@@ -151,7 +151,7 @@ def test_deleting_a_chat_also_deletes_its_attached_file(client, fake_llm, db, au
     sid = session_of(ask(client, "what is in this document", attached_file_name="cert.txt"))
     assert client.delete(f"/api/chats/{sid}").status_code == 204
     assert "cert.txt" not in db.documents() and not stored("cert.txt").exists()
-    assert db.count("pt_document_chunks") == 0                                           # chunks and vectors too
+    assert db.count("document_chunks") == 0                                           # chunks and vectors too
     event = audit_events("DOC_DELETE")[0]
     assert event["details"]["reason"] == "chat deleted" and event["details"]["origin"] == "CHAT" and event["username"] == "e1001"
 
@@ -197,7 +197,7 @@ def test_an_expired_attachment_shows_as_expired_and_can_no_longer_be_selected(cl
     doc_id = doc(db, "cert.txt")["doc_id"]
     selection = {"knowledge": {"mode": "none", "doc_ids": []}, "my_uploads": {"mode": "selected", "doc_ids": [doc_id]}, "records": False}
     sid = session_of(ask(client, "what is in this document", attached_file_name="cert.txt", sources=selection))
-    db.execute("UPDATE pt_documents SET expires_at = :t WHERE file_name = 'cert.txt'", {"t": utcnow() - timedelta(minutes=1)})
+    db.execute("UPDATE documents SET expires_at = %(t)s WHERE file_name = 'cert.txt'", {"t": utcnow() - timedelta(minutes=1)})
     chat = client.get(f"/api/chats/{sid}").json()
     assert chat["attached"]["state"] == "expired" and chat_history.attachment_state("e1001", "cert.txt")["state"] == "expired"
     assert chat["sources"]["my_uploads"]["mode"] == "none" and chat["sources_dropped"] == 1      # no longer in the selection
@@ -214,12 +214,12 @@ def test_the_daily_job_deletes_expired_attachments_completely(client, fake_llm, 
     upload(client, "old_chat.txt", "CHAT")
     upload(client, "old_tab.txt")
     upload(client, "fresh_chat.txt", "CHAT")
-    db.execute("UPDATE pt_documents SET expires_at = :t WHERE file_name IN ('old_chat.txt', 'old_tab.txt')",
+    db.execute("UPDATE documents SET expires_at = %(t)s WHERE file_name IN ('old_chat.txt', 'old_tab.txt')",
                {"t": utcnow() - timedelta(minutes=1)})
     assert user_files.remove_expired_uploads() == 2
     assert set(db.documents()) == {"fresh_chat.txt"}
     assert not stored("old_chat.txt").exists() and not stored("old_tab.txt").exists() and stored("fresh_chat.txt").is_file()
-    assert db.count("pt_document_chunks") > 0 and all(
+    assert db.count("document_chunks") > 0 and all(
         r for r in [db.documents()["fresh_chat.txt"]["chunk_count"]])                     # only the fresh file's chunks are left
     events = {e["details"]["file_name"]: e for e in audit_events("DOC_DELETE")}
     assert events["old_chat.txt"]["details"]["reason"] == "expired" and events["old_chat.txt"]["details"]["origin"] == "CHAT"

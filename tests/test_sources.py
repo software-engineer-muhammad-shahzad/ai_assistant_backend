@@ -120,23 +120,23 @@ def test_the_words_never_change_the_selection(user_client, world, fake_llm):
 def test_documents_that_may_not_be_searched_are_refused_with_one_message(user_client, world, fake_llm, db, make):
     r = user_client.post("/api/chat", json={"message": "anything", "sources": make(world)})
     assert r.status_code == 422 and r.json()["detail"] == source_selection.NOT_AVAILABLE
-    assert db.count("pt_chat_sessions") == 0 and fake_llm.calls == []                            # no chat, no model, no search
+    assert db.count("chat_sessions") == 0 and fake_llm.calls == []                            # no chat, no model, no search
 
 
 def test_a_document_that_is_not_ready_or_has_expired_cannot_be_selected(user_client, world, db):
     mine = world["gas_cert.txt"]
-    db.execute("UPDATE pt_documents SET status = 'PROCESSING' WHERE doc_id = :d", {"d": mine})
+    db.execute("UPDATE documents SET status = 'PROCESSING' WHERE doc_id = %(d)s", {"d": mine})
     assert user_client.post("/api/chat", json={"message": "x", "sources": sel(NONE, chosen([mine]))}).status_code == 422
-    db.execute("UPDATE pt_documents SET status = 'READY', expires_at = :t WHERE doc_id = :d", {"t": utcnow() - timedelta(days=1), "d": mine})
+    db.execute("UPDATE documents SET status = 'READY', expires_at = %(t)s WHERE doc_id = %(d)s", {"t": utcnow() - timedelta(days=1), "d": mine})
     assert user_client.post("/api/chat", json={"message": "x", "sources": sel(NONE, chosen([mine]))}).status_code == 422
-    db.execute("UPDATE pt_documents SET status = 'FAILED' WHERE doc_id = :d", {"d": world["noise_policy.txt"]})
+    db.execute("UPDATE documents SET status = 'FAILED' WHERE doc_id = %(d)s", {"d": world["noise_policy.txt"]})
     assert user_client.post("/api/chat", json={"message": "x", "sources": sel(chosen([world["noise_policy.txt"]]), NONE)}).status_code == 422
 
 
 def test_a_selection_is_checked_on_every_request_and_in_the_saved_chat(user_client, world, fake_llm, db):
     fake_llm.say("ok")
     sid = kind(ask(user_client, CALIBRATION_Q, sel(NONE, chosen([world["gas_cert.txt"]]))), "session")[0]["session_id"]
-    db.execute("UPDATE pt_documents SET expires_at = :t WHERE doc_id = :d", {"t": utcnow() - timedelta(days=1), "d": world["gas_cert.txt"]})
+    db.execute("UPDATE documents SET expires_at = %(t)s WHERE doc_id = %(d)s", {"t": utcnow() - timedelta(days=1), "d": world["gas_cert.txt"]})
     again = user_client.post("/api/chat", json={"message": "and now?", "session_id": sid})      # the saved selection is checked too
     assert again.status_code == 422
     reopened = user_client.get(f"/api/chats/{sid}").json()
@@ -151,7 +151,7 @@ def test_nothing_selected_is_refused(user_client, world, db):
     for selection in (sel(NONE, NONE), sel(chosen([]), chosen([]))):
         r = user_client.post("/api/chat", json={"message": "x", "sources": selection})
         assert r.status_code == 422 and r.json()["detail"] == "Select at least one source."
-    assert db.count("pt_chat_sessions") == 0
+    assert db.count("chat_sessions") == 0
 
 
 # ------------------------------------------------------------------ one filter for the vector and the keyword search
@@ -317,7 +317,7 @@ def test_the_overlap_between_chunks_is_removed():
 def test_the_records_database_is_not_connected_yet(user_client, world, fake_llm, db):
     only = ask(user_client, "How many open work orders?", sel(NONE, NONE, records=True))
     assert text_of(only) == "The database records are not connected yet." and fake_llm.calls == []
-    assert kind(only, "scope")[0]["label"] == "Database records" and db.count("pt_chat_sessions") == 1
+    assert kind(only, "scope")[0]["label"] == "Database records" and db.count("chat_sessions") == 1
     fake_llm.say("Due 10 January 2027.")
     with_docs = ask(user_client, CALIBRATION_Q, sel(NONE, chosen([world["gas_cert.txt"]]), records=True))
     assert text_of(with_docs).startswith("The database records are not connected yet.\n\n") and text_of(with_docs).endswith("Due 10 January 2027.")
@@ -390,7 +390,7 @@ def test_the_knowledge_list_has_only_ready_knowledge_documents_with_search_and_p
     for n in range(7):
         index_text(f"manual_{n}.txt", f"Manual number {n} about forklifts. " * 4)
     index_text("gas_cert.txt", CERT, owner="e1001")
-    db.execute("UPDATE pt_documents SET status = 'FAILED' WHERE file_name = 'manual_6.txt'")
+    db.execute("UPDATE documents SET status = 'FAILED' WHERE file_name = 'manual_6.txt'")
     page = user_client.get("/api/chat/sources/knowledge?page=1&page_size=3").json()
     assert page["total"] == 6 and [i["file_name"] for i in page["items"]] == ["manual_0.txt", "manual_1.txt", "manual_2.txt"]
     assert [i["file_name"] for i in user_client.get("/api/chat/sources/knowledge?page=2&page_size=3").json()["items"]] == ["manual_3.txt", "manual_4.txt", "manual_5.txt"]
@@ -408,9 +408,9 @@ def test_the_my_documents_list_has_only_my_ready_not_expired_uploads(user_client
     index_text("mine_failed.txt", CERT + "z", owner="e1001")
     index_text("theirs.txt", SECRET, owner="e1002")
     index_text("base.txt", NOISE)
-    db.execute("UPDATE pt_documents SET origin = 'CHAT' WHERE file_name = 'mine_chat.txt'")
-    db.execute("UPDATE pt_documents SET expires_at = :t WHERE file_name = 'mine_old.txt'", {"t": utcnow() - timedelta(days=1)})
-    db.execute("UPDATE pt_documents SET status = 'FAILED' WHERE file_name = 'mine_failed.txt'")
+    db.execute("UPDATE documents SET origin = 'CHAT' WHERE file_name = 'mine_chat.txt'")
+    db.execute("UPDATE documents SET expires_at = %(t)s WHERE file_name = 'mine_old.txt'", {"t": utcnow() - timedelta(days=1)})
+    db.execute("UPDATE documents SET status = 'FAILED' WHERE file_name = 'mine_failed.txt'")
     items = user_client.get("/api/chat/sources/my-documents").json()["items"]
     assert {i["file_name"]: i["origin"] for i in items} == {"mine_chat.txt": "CHAT", "mine_tab.txt": "UPLOADS"}
     assert all(i["expires_at"].endswith("Z") for i in items)

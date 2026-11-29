@@ -1,8 +1,8 @@
 """PostgreSQL storage, part 2: users, departments, permissions, the audit log, chat history, the archive flow and the storage monitor.
 
 Most tests switch the WHOLE application to PostgreSQL (the `on_pg` fixture), so the real services and routes (login, users,
-grants, audit, chat, archives, status) run against the PostgreSQL stores. They need the throwaway server of
-tests/pg_test_server.py (PG_TEST_PORT) and are skipped without it. They never touch the real safety_ai database."""
+grants, audit, chat, archives, status) run against the PostgreSQL stores. They use the throwaway server of
+tests/pg_test_server.py (started by conftest.py) and never touch the real safety_ai database."""
 from __future__ import annotations
 
 import json
@@ -21,7 +21,7 @@ from backend.features.users import service as users
 
 @pytest.fixture
 def on_pg(pg, monkeypatch):
-    """The whole application on PostgreSQL: storage() returns the PostgreSQL stores (the Oracle scratch tables stay unused)."""
+    """The whole application on PostgreSQL: storage() returns the PostgreSQL stores (as in every test that is not marked oracle26ai)."""
     from backend import storage as storage_module
     from backend.storage.postgres import build_storage
     monkeypatch.setattr(storage_module, "_storage", build_storage())
@@ -406,6 +406,7 @@ def test_delete_in_batches_removes_exactly_the_month(on_pg, old_data, monkeypatc
     assert store.chats.count_range(*august) == (4, 8) and store.audit.count_range(*august) == 10
 
 
+@pytest.mark.oracle26ai
 def test_the_archive_records_have_the_same_format_as_with_oracle(pg, make_user, monkeypatch):
     """The same data is written with Oracle and with PostgreSQL: the archive records must have the same structure and types."""
     from backend import storage as storage_module

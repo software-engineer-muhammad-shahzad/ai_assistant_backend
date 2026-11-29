@@ -78,13 +78,13 @@ def test_recent_months_are_never_listed_or_archived(admin_client, people, old_da
 # ------------------------------------------------------------------ archive + verify
 
 def test_archive_writes_complete_records_verifies_and_deletes_nothing(admin_client, old_data, db, audit_events):
-    before = (db.count("pt_chat_sessions"), db.count("pt_chat_messages"), db.count("pt_audit_log"))
+    before = (db.count("chat_sessions"), db.count("chat_messages"), db.count("audit_log"))
     r = archive(admin_client)
     assert r.status_code == 200
     row = r.json()
     assert row["status"] == "verified" and row["records"] == 4 and row["messages"] == 8 and row["size_bytes"] > 0
     assert row["created_by"] == "admin1" and row["verify_error"] is None
-    assert (db.count("pt_chat_sessions"), db.count("pt_chat_messages"), db.count("pt_audit_log")) == (before[0], before[1], before[2] + 2)
+    assert (db.count("chat_sessions"), db.count("chat_messages"), db.count("audit_log")) == (before[0], before[1], before[2] + 2)
     path = files.data_path("chats", "2026-09")
     assert path.name == "2026-09.jsonl.gz" and path.parent.name == "chats" and path.is_file()
     with gzip.open(path, "rt", encoding="utf-8") as source:
@@ -132,7 +132,7 @@ def test_a_damaged_file_fails_the_verification_and_blocks_the_delete(admin_clien
     failed = audit_events("ARCHIVE_FAILED")[0]
     assert failed["success"] is False and failed["details"]["step"] == "verify" and failed["details"]["reason"]
     r = admin_client.post("/api/admin/archives/chats/2026-09/delete")
-    assert r.status_code == 409 and "Verify" in r.json()["detail"] and db.count("pt_chat_sessions") == 8
+    assert r.status_code == 409 and "Verify" in r.json()["detail"] and db.count("chat_sessions") == 8
 
 
 def test_the_archiving_again_repairs_a_failed_month(admin_client, old_data):
@@ -155,14 +155,14 @@ def test_a_failed_write_is_reported_and_leaves_no_half_file(admin_client, old_da
 
 def test_delete_is_refused_before_the_month_is_archived(admin_client, old_data, db):
     r = admin_client.post("/api/admin/archives/chats/2026-09/delete")
-    assert r.status_code == 409 and db.count("pt_chat_sessions") == 8
+    assert r.status_code == 409 and db.count("chat_sessions") == 8
 
 
 def test_delete_removes_only_that_month_after_it_is_verified(admin_client, old_data, db, audit_events):
     archive(admin_client)
     r = admin_client.post("/api/admin/archives/chats/2026-09/delete")
     assert r.status_code == 200 and r.json()["status"] == "deleted" and r.json()["deleted_at"]
-    assert db.count("pt_chat_sessions") == 4 and db.count("pt_chat_messages") == 8        # August is untouched
+    assert db.count("chat_sessions") == 4 and db.count("chat_messages") == 8        # August is untouched
     deleted, = audit_events("ARCHIVE_DELETED")
     assert deleted["username"] == "admin1" and deleted["details"]["records"] == 4 and deleted["details"]["file"] == "2026-09.jsonl.gz"
     assert row_of(admin_client, "chats", "2026-09")["status"] == "deleted"                # still listed, from the file
@@ -172,12 +172,12 @@ def test_delete_removes_only_that_month_after_it_is_verified(admin_client, old_d
 
 
 def test_audit_rows_are_deleted_the_same_way(admin_client, old_data, db):
-    before = db.count("pt_audit_log")
+    before = db.count("audit_log")
     assert admin_client.post("/api/admin/archives/audit/2026-09/delete").status_code == 409
     archive(admin_client, "audit")
     assert admin_client.post("/api/admin/archives/audit/2026-09/delete").status_code == 200
     gone = 10
-    assert db.count("pt_audit_log") == before + 3 - gone       # + created, verified, deleted events
+    assert db.count("audit_log") == before + 3 - gone       # + created, verified, deleted events
 
 
 def test_a_month_that_changed_after_it_was_archived_is_not_deleted(admin_client, old_data, people, db):
@@ -188,7 +188,7 @@ def test_a_month_that_changed_after_it_was_archived_is_not_deleted(admin_client,
     extra = storage().chats.create_session(sid, "[TEST] late chat", datetime(2026, 9, 20, 10, 0))
     storage().chats.add_message(extra, "user", "late question", datetime(2026, 9, 20, 10, 0))
     r = admin_client.post("/api/admin/archives/chats/2026-09/delete")
-    assert r.status_code == 409 and "Nothing was deleted" in r.json()["detail"] and db.count("pt_chat_sessions") == 9
+    assert r.status_code == 409 and "Nothing was deleted" in r.json()["detail"] and db.count("chat_sessions") == 9
     assert row_of(admin_client, "chats", "2026-09")["status"] == "archived"
     assert archive(admin_client).json()["status"] == "verified"                           # archive again, then it can go
     assert admin_client.post("/api/admin/archives/chats/2026-09/delete").status_code == 200
@@ -198,13 +198,13 @@ def test_a_month_that_changed_after_it_was_archived_is_not_deleted(admin_client,
 
 def test_nothing_is_archived_or_deleted_by_the_daily_job_or_by_opening_pages(admin_client, old_data, db, monkeypatch):
     monkeypatch.setattr(maintenance.user_files, "remove_expired_uploads", lambda: 0)
-    counts = (db.count("pt_chat_sessions"), db.count("pt_chat_messages"))
-    audit_rows = db.count("pt_audit_log")
+    counts = (db.count("chat_sessions"), db.count("chat_messages"))
+    audit_rows = db.count("audit_log")
     maintenance.run_once()
     for url in ("/api/admin/archives", "/api/admin/archives/reminder", "/api/admin/storage", "/api/audit", "/api/health/db"):
         admin_client.get(url)
-    assert (db.count("pt_chat_sessions"), db.count("pt_chat_messages")) == counts
-    assert db.count("pt_audit_log") == audit_rows                                       # no archive file, no audit row was removed
+    assert (db.count("chat_sessions"), db.count("chat_messages")) == counts
+    assert db.count("audit_log") == audit_rows                                       # no archive file, no audit row was removed
     assert not files.folder("chats").exists() and not files.folder("audit").exists()
     assert row_of(admin_client, "chats", "2026-09")["status"] == "ready"
 
@@ -315,7 +315,7 @@ def test_search_reads_the_archive_files_by_user_action_and_date(admin_client, ol
     for month in ("2026-09", "2026-08"):
         for kind in ("chats", "audit"):
             admin_client.post(f"/api/admin/archives/{kind}/{month}/delete")
-    assert db.count("pt_chat_sessions") == 0
+    assert db.count("chat_sessions") == 0
     body = admin_client.get("/api/admin/archives/search?type=audit").json()
     assert body["total"] == 20 and body["items"][0]["event_time"] >= body["items"][-1]["event_time"]      # newest first
     assert admin_client.get("/api/admin/archives/search?type=audit&user=e1001").json()["total"] < 20
@@ -377,7 +377,7 @@ def test_the_activity_log_finds_the_question_text_in_the_archive(admin_client, o
 
 
 def test_a_question_that_is_nowhere_has_no_text_but_the_page_still_works(admin_client, old_data, db):
-    db.execute("DELETE FROM pt_chat_sessions WHERE session_id > 0")
+    db.execute("DELETE FROM chat_sessions WHERE session_id > 0")
     r = admin_client.get("/api/audit?action=CHAT_QUESTION")
     assert r.status_code == 200 and r.json()["total"] == 8 and all("question" not in e["details"] for e in r.json()["items"])
 

@@ -175,7 +175,7 @@ def test_delete_is_soft_and_hides_the_chat(user_client, docs, fake_llm, db):
     assert user_client.get("/api/chats").json()["total"] == 0 and user_client.get(f"/api/chats/{sid}").status_code == 404
     assert user_client.delete(f"/api/chats/{sid}").status_code == 404
     assert user_client.post("/api/chat", json={"message": QUESTION, "session_id": sid}).status_code == 404
-    assert db.count("pt_chat_sessions") == 1 and db.count("pt_chat_messages") == 2   # still stored until the daily clean-up
+    assert db.count("chat_sessions") == 1 and db.count("chat_messages") == 2   # still stored until the daily clean-up
 
 
 def test_the_chat_routes_need_a_login(anon):
@@ -189,10 +189,10 @@ def test_the_daily_job_never_deletes_chats(user_client, docs, fake_llm, db, monk
     fake_llm.say("a", "b")
     old, deleted = (session_of(ask(user_client, f"near miss corrective action {n}")) for n in range(2))
     user_client.delete(f"/api/chats/{deleted}")
-    db.execute("UPDATE pt_chat_sessions SET updated_at = :t WHERE session_id = :s", {"t": utcnow() - timedelta(days=900), "s": old})
+    db.execute("UPDATE chat_sessions SET updated_at = %(t)s WHERE session_id = %(s)s", {"t": utcnow() - timedelta(days=900), "s": old})
     monkeypatch.setattr(maintenance.user_files, "remove_expired_uploads", lambda: 0)
     maintenance.run_once()
-    assert db.count("pt_chat_sessions") == 2 and db.count("pt_chat_messages") == 4     # old and soft-deleted chats stay
+    assert db.count("chat_sessions") == 2 and db.count("chat_messages") == 4     # old and soft-deleted chats stay
     assert not hasattr(chat_history, "purge_old")
 
 
@@ -206,21 +206,13 @@ def test_saved_sources_are_references_and_the_passage_is_read_from_the_document(
     assert set(saved[0]) == {"doc_id", "chunk_id", "file_name", "page_number"} and saved[0]["file_name"] == "near_miss.txt"
     shown = user_client.get(f"/api/chats/{sid}").json()["messages"][1]["sources"][0]
     assert "near miss" in shown["text"].lower() and shown["file_name"] == "near_miss.txt"      # the text comes from the chunk
-    db.execute("DELETE FROM pt_document_chunks WHERE chunk_id > 0")
+    db.execute("DELETE FROM document_chunks WHERE chunk_id > 0")
     gone = user_client.get(f"/api/chats/{sid}").json()["messages"][1]["sources"][0]
     assert gone["text"] == "" and gone["file_name"] == "near_miss.txt"                        # the chunk was removed: no text, no crash
 
 
-def test_the_question_is_not_copied_into_the_audit_row(user_client, docs, fake_llm, db):
+def test_the_question_is_not_copied_into_the_audit_row(user_client, docs, fake_llm, pg):
     fake_llm.say("ok")
     ask(user_client)
-    from backend.storage.oracle.connection import get_connection
-    conn = get_connection()
-    try:
-        cur = conn.cursor()
-        cur.execute("SELECT details FROM pt_audit_log WHERE action = 'CHAT_QUESTION'")
-        raw = cur.fetchone()[0]
-    finally:
-        conn.close()
-    stored = json.loads(raw) if isinstance(raw, str) else raw
+    stored = pg.sql("SELECT details FROM audit_log WHERE action = 'CHAT_QUESTION'")[0][0]
     assert QUESTION not in json.dumps(stored) and set(stored) >= {"session_id", "message_id", "question_length", "response_ms"}

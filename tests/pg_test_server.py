@@ -1,13 +1,11 @@
-r"""A THROWAWAY PostgreSQL server for the PostgreSQL storage tests (never your real safety_ai database).
+r"""A THROWAWAY PostgreSQL server for the test suite (never your real safety_ai database).
 
     python backend/tests/pg_test_server.py start      # creates the data folder on first use, starts the server on port 55432
     python backend/tests/pg_test_server.py stop
     python backend/tests/pg_test_server.py status
 
-Then run the tests with the port set; without it the PostgreSQL tests are skipped:
-
-    $env:PG_TEST_PORT = "55432"
-    python -m pytest backend/tests -q
+The tests do not need these commands: conftest.py starts the server for a run when it is not running (and stops it
+again). With PG_TEST_PORT set, the server on that port must already be running.
 
 The server listens on 127.0.0.1 only, accepts any local connection (trust) and keeps its files in
 %TEMP%\safety_pg_test. The tests create their own database `test_safety_ai` there (and drop it at the end) from the real

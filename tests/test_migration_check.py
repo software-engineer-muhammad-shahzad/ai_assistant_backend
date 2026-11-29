@@ -11,6 +11,8 @@ from backend.storage.oracle.connection import get_connection
 
 QUESTION = "near miss corrective action"
 NEAR_MISS = "A near miss is an unplanned event that did not cause injury. The corrective action must be recorded. " * 3
+pytestmark = pytest.mark.oracle26ai          # the migration reads Oracle 26ai
+
 PT_TABLES = {"departments": "pt_departments", "app_users": "pt_app_users", "user_permissions": "pt_user_permissions",
              "audit_log": "pt_audit_log", "documents": "pt_documents", "document_chunks": "pt_document_chunks",
              "chat_sessions": "pt_chat_sessions", "chat_messages": "pt_chat_messages"}
@@ -115,12 +117,6 @@ def test_only_queries_can_be_sent():
     for statement in ("DELETE FROM pt_documents", "  update pt_documents set status = 'READY'", "TRUNCATE documents"):
         with pytest.raises(RuntimeError, match="only read"):
             migrate._query(None, statement)
-
-
-def test_run_and_verify_are_not_implemented_yet(capsys):
-    for command in ("run", "verify"):
-        assert migrate.main([command]) == 2
-        assert "not implemented yet" in capsys.readouterr().out
 
 
 # ------------------------------------------------------------------ both databases (PostgreSQL test server)
