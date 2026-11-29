@@ -10,7 +10,6 @@ from datetime import datetime, timedelta
 
 from backend.features.users.models import User
 
-from backend.core.config import settings
 from backend.core.timeutil import iso, utcnow
 from backend.features.audit.service import audit
 from backend.storage import storage

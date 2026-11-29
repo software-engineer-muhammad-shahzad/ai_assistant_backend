@@ -9,9 +9,8 @@ from array import array
 
 from backend.core.config import settings
 from backend.core.timeutil import utcnow
-from backend.features.search import search as search_mod
 from backend.features.search import selection
-from backend.features.search.search import build_text_query, get_chunk, keyword_search, search_by_mode, search_chunks
+from backend.features.search.search import get_chunk, keyword_search, search_by_mode, search_chunks
 from backend.storage import keywords
 
 from fakes import text_vector

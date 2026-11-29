@@ -4,9 +4,7 @@ Run from D:\\ai_assitant with: uvicorn backend.main:app --reload --port 8000
 """
 
 import asyncio
-import sys
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -18,7 +16,6 @@ from backend.features.auth.router import router as auth_router
 from backend.features.chat.history_router import router as chat_history_router
 from backend.features.chat.router import router as chat_router
 from backend.features.departments.router import router as departments_router
-from backend.features.documents.ingestion.extractors import extract
 from backend.features.documents.ingestion.worker import requeue_unfinished, start_worker
 from backend.features.documents.my_router import router as my_documents_router
 from backend.features.documents.router import router as documents_router
@@ -31,41 +28,8 @@ from backend.features.system.storage_usage import router as storage_usage_router
 from backend.features.users.router import router as users_router
 
 
-def print_startup_extract() -> None:
-    """Test helper: print the extracted text of STARTUP_EXTRACT_FILE in the terminal."""
-    name = settings.startup_extract_file.strip()
-    if not name:
-        return
-    path = Path(name)
-    if not path.is_absolute():
-        path = Path(__file__).resolve().parent / path
-
-    def show(line: str = "") -> None:
-        # Never crash on characters the Windows console cannot display.
-        enc = sys.stdout.encoding or "utf-8"
-        print(line.encode(enc, "replace").decode(enc), flush=True)
-
-    try:
-        pages = extract(path)
-    except Exception as exc:  # the server must still start
-        show(f"[startup extract] FAILED for {path}: {exc}")
-        return
-
-    show("=" * 70)
-    show(f"[startup extract] {path.name}: {len(pages)} pages with text")
-    show("=" * 70)
-    for number, text in pages:
-        show(f"\n--- Page {number} ---")
-        show(text)
-    show("\n" + "=" * 70)
-    show("[startup extract] end of file")
-    show("=" * 70)
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Run in a thread so a slow file (OCR) does not block the server loop.
-    await asyncio.to_thread(print_startup_extract)
     start_worker()  # one background worker that indexes uploaded files in order
     start_maintenance()  # daily: permission expiry log, audit retention, expired uploads
     try:

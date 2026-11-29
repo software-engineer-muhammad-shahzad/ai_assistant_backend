@@ -7,7 +7,6 @@ failure rolls everything back, so a month is never left half-deleted (the messag
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import datetime
 
 from psycopg.types.json import Jsonb
 

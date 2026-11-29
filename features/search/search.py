@@ -5,13 +5,13 @@ The database work (vector search, keyword search) is done by the storage layer, 
 
     search_chunks(...)    vector search only (cosine similarity on the embeddings)
     keyword_search(...)   keyword search (PostgreSQL full-text search with a rank)
-    hybrid_search(...)    both, merged with Reciprocal Rank Fusion (RRF)
     search_by_mode(...)   one entry point: mode = "vector" | "keyword" | "hybrid"
+                          (hybrid = both, merged with Reciprocal Rank Fusion, RRF)
 
 All of them only look at READY documents. Knowledge base documents are always
 included; USER_UPLOAD documents only when owner_user matches the uploader.
 
-Candidates returned by search_by_mode() / hybrid_search() are dicts with:
+Candidates returned by search_by_mode() are dicts with:
     chunk_id, doc_id, file_name, page_number, chunk_index, chunk_text,
     vector_similarity, vector_rank, keyword_score, keyword_rank, rrf_score
 (a rank or score is None when that search did not find the chunk).
@@ -190,14 +190,3 @@ def search_by_mode(
         keyword = keyword_search(question, top_k, owner_user, scope)
         timings["keyword"] = _ms(started)
     return _merge(vector, keyword, query_vector, timings)
-
-
-def hybrid_search(
-    question: str,
-    top_k: int,
-    owner_user: str | None = None,
-    query_vector=None,
-    timings: dict | None = None,
-) -> list[dict]:
-    """Vector search + keyword search, merged with Reciprocal Rank Fusion."""
-    return search_by_mode(question, top_k, "hybrid", owner_user, query_vector, timings)

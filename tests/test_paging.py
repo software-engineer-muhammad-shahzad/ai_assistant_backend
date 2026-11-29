@@ -5,7 +5,6 @@ row from showing up on two pages or on none. 25 rows at 10 per page give a first
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from types import SimpleNamespace
 
 import pytest
 
@@ -84,18 +83,15 @@ def lists(db, make_user, admin_client, login):
             add_documents(db, 7, owner="e1002", prefix="theirs")
             mine = ids("documents", "doc_id", "owner_user = 'e1001'")
             return admin_client, f"/api/users/{uid}/documents", "doc_id", sorted(mine, reverse=True)
-        if name in ("search in: knowledge", "search in: my documents"):
-            owner = "e1001" if name.endswith("my documents") else None
-            add_documents(db, ROWS, owner=owner)
+        if name == "search in: my documents":
+            add_documents(db, ROWS, owner="e1001")
             add_documents(db, 7, owner="e1002", prefix="theirs")
             db.execute("UPDATE documents SET file_name = 'same name.txt' WHERE file_name < 'doc_012'")   # equal names
-            where = "owner_user = 'e1001'" if owner else "source_type = 'KNOWLEDGE'"
             from conftest import _test_database
             with _test_database() as conn:
                 order = [r[0] for r in conn.execute(
-                    f"SELECT doc_id FROM documents WHERE {where} ORDER BY LOWER(file_name), doc_id").fetchall()]
-            path = "my-documents" if owner else "knowledge"
-            return client, f"/api/chat/sources/{path}", "doc_id", order
+                    "SELECT doc_id FROM documents WHERE owner_user = 'e1001' ORDER BY LOWER(file_name), doc_id").fetchall()]
+            return client, "/api/chat/sources/my-documents", "doc_id", order
         if name == "users":
             for n in range(ROWS - 3):
                 make_user(f"p{n:03}", first="Same", last="Name")
@@ -134,7 +130,7 @@ def lists(db, make_user, admin_client, login):
     return build
 
 
-PAGED = ["knowledge", "my documents", "user documents", "search in: knowledge", "search in: my documents", "users",
+PAGED = ["knowledge", "my documents", "user documents", "search in: my documents", "users",
          "activity", "user activity", "permissions", "chats"]
 
 
@@ -256,7 +252,7 @@ def test_the_admin_lists_stay_closed_to_users_on_every_page(user_client, make_us
 
 def test_paged_lists_need_a_login(anon):
     for url in ("/api/documents", "/api/documents/summary", "/api/my/documents", "/api/my/documents/summary",
-                "/api/chats", "/api/chat/sources/knowledge"):
+                "/api/chats", "/api/chat/sources/my-documents"):
         assert anon.get(url, params={"page": 2}).status_code == 401, url
 
 

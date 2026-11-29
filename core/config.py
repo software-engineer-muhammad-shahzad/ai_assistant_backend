@@ -94,12 +94,6 @@ class Settings:
     )
     max_upload_mb: int = int(os.getenv("MAX_UPLOAD_MB", "50"))
 
-    # Test helper: file (name inside backend/, or a full path) whose extracted
-    # text is printed in the terminal when the server starts. Empty = off.
-    startup_extract_file: str = os.getenv(
-        "STARTUP_EXTRACT_FILE", "scanned_incident_report.pdf"
-    )
-
     # Explicit origins only (the login cookie does not work with "*")
     cors_origins: list[str] = [
         origin.strip()

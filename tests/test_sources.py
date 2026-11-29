@@ -386,20 +386,6 @@ def test_the_word_lists_come_from_the_config_file():
 
 # ------------------------------------------------------------------ the lists in the "Search in" panel
 
-def test_the_knowledge_list_has_only_ready_knowledge_documents_with_search_and_paging(user_client, index_text, db):
-    for n in range(13):
-        index_text(f"manual_{n:02}.txt", f"Manual number {n} about forklifts. " * 4)
-    index_text("gas_cert.txt", CERT, owner="e1001")
-    db.execute("UPDATE documents SET status = 'FAILED' WHERE file_name = 'manual_12.txt'")
-    page = user_client.get("/api/chat/sources/knowledge?page=1&page_size=10").json()
-    assert page["total"] == 12 and [i["file_name"] for i in page["items"]] == [f"manual_{n:02}.txt" for n in range(10)]
-    assert [i["file_name"] for i in user_client.get("/api/chat/sources/knowledge?page=2&page_size=10").json()["items"]] == ["manual_10.txt", "manual_11.txt"]
-    found = user_client.get("/api/chat/sources/knowledge?q=MANUAL_04").json()
-    assert [i["file_name"] for i in found["items"]] == ["manual_04.txt"] and found["total"] == 1
-    assert user_client.get("/api/chat/sources/knowledge?q=%25").json()["total"] == 0              # % and _ are plain characters
-    assert "gas_cert.txt" not in str(user_client.get("/api/chat/sources/knowledge?page_size=100").json())
-
-
 def test_the_my_documents_list_has_only_my_ready_not_expired_uploads(user_client, make_user, login, index_text, db):
     soon = utcnow() + timedelta(days=3)
     index_text("mine_tab.txt", CERT, owner="e1001", expires_at=soon)
@@ -420,4 +406,4 @@ def test_the_my_documents_list_has_only_my_ready_not_expired_uploads(user_client
 
 
 def test_the_lists_need_a_login(anon):
-    assert anon.get("/api/chat/sources/knowledge").status_code == 401 and anon.get("/api/chat/sources/my-documents").status_code == 401
+    assert anon.get("/api/chat/sources/my-documents").status_code == 401

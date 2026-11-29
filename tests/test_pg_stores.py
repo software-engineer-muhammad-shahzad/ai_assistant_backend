@@ -7,15 +7,16 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 
 import pytest
 
+import make_test_data
+
 from backend.core.config import settings
 from backend.core.timeutil import local_text, utcnow
-from backend.features.archives import files, make_test_data, service as archives
+from backend.features.archives import files, service as archives
 from backend.features.chat import history
-from backend.features.system import storage_usage
 from backend.features.users import service as users
 
 

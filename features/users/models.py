@@ -6,8 +6,6 @@ from datetime import datetime
 
 from backend.core.timeutil import iso, utcnow
 
-ROLES = ("ADMIN", "USER")
-
 
 @dataclass
 class User:

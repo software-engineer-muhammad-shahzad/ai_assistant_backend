@@ -1,25 +1,22 @@
-"""TEST ONLY: create chats and audit rows dated in past months, to try the archive flow on a laptop.
+"""TEST HELPER: create chats and audit rows dated in past months, for the archive tests and the screen tests (frontend/e2e).
 
-Run from D:\ai_assitant:
-    python -m backend.features.archives.make_test_data                      (3 old months, all active users, max 3)
-    python -m backend.features.archives.make_test_data --months 4 --chats 6 --events 40
-    python -m backend.features.archives.make_test_data --user e1001 --user e1002
+It works on a TEST database only: make() refuses unless the application is connected to a database whose name starts
+with "test_", so it can never write into the real database.
 
-It writes into the real database tables, with these marks so that nothing is mistaken for real data:
-chat titles start with "[TEST]" and the audit rows have "test": true in their details. The months used are the ones
-that are "ready to archive" right now (older than the keep period), starting with the newest ready month. The test
-rows leave the database the normal way: Archive now -> verified -> Delete from database (Archives page).
+Chat titles start with "[TEST]" and the audit rows have "test": true in their details. The months used are the ones
+that are "ready to archive" right now (older than the keep period), starting with the newest ready month.
 """
 from __future__ import annotations
 
-import argparse
 import json
 import random
 from datetime import datetime, timedelta
 
+from backend.core.config import settings
 from backend.features.archives import files, service
 from backend.features.users import service as users
 from backend.storage import storage
+from backend.storage.postgres.connection import transaction
 
 QUESTIONS = [
     ("What is the hierarchy of controls?", "The hierarchy of controls ranks ways to reduce risk: eliminate, substitute, engineer, administer, PPE."),
@@ -31,14 +28,26 @@ QUESTIONS = [
 EXTRA_ACTIONS = [("LOGIN", None, None), ("LOGOUT", None, None), ("DOC_UPLOAD", "DOCUMENT", "99"), ("SPEECH_TRANSCRIBE", None, None)]
 
 
+def require_test_database() -> None:
+    """Raise unless the application's database is a test database. The setting is checked first (so the real database is
+    not even opened), then the connection itself."""
+    name = settings.pg_database
+    if name.startswith("test_"):
+        with transaction() as conn:
+            name = conn.execute("SELECT current_database()").fetchone()[0]
+    if not name.startswith("test_"):
+        raise RuntimeError(f"Test data is only written into a test_ database, not into '{name}'.")
+
+
 def make(months: int = 3, chats_per_user: int = 4, events: int = 30, user_numbers: list[str] | None = None,
          seed: int = 7) -> dict:
     """Create the test rows. Returns what was made, per month."""
+    require_test_database()
     rng = random.Random(seed)
     items, _ = users.list_users(status="active", page=1, page_size=100)
     people = [u for u in items if not user_numbers or u["username"] in user_numbers] if user_numbers else items[:3]
     if not people:
-        raise SystemExit("There is no active user to create test data for. Create a user first.")
+        raise RuntimeError("There is no active user to create test data for. Create a user first.")
     made = {}
     latest = {"chats": files.add_months(service.first_kept_month("chats"), -1),
               "audit": files.add_months(service.first_kept_month("audit"), -1)}
@@ -90,23 +99,3 @@ def _write(person: dict, when: datetime, action: str, target_type, target_id, de
                            "user_role": person["role"], "action": action, "target_type": target_type,
                            "target_id": target_id, "success": True, "details": json.dumps(details),
                            "ip_address": "127.0.0.1", "user_agent": "test data"})
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--months", type=int, default=3, help="how many old months to fill (default 3)")
-    parser.add_argument("--chats", type=int, default=4, help="chats per user per month (default 4)")
-    parser.add_argument("--events", type=int, default=30, help="extra audit events per month (default 30)")
-    parser.add_argument("--user", action="append", help="employee number to use (can be repeated); default: up to 3 active users")
-    args = parser.parse_args()
-    if not 1 <= args.months <= 24:
-        raise SystemExit("--months must be between 1 and 24.")
-    made = make(args.months, args.chats, args.events, args.user)
-    print("Test data created (chats = chats, audit = activity records):")
-    for (kind, month), count in sorted(made.items(), reverse=True):
-        print(f"  {month}  {kind:<6} {count}")
-    print("Open the Archives page (admin menu) and try the flow.")
-
-
-if __name__ == "__main__":
-    main()

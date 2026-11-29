@@ -77,10 +77,6 @@ def enqueue(
     _jobs.put((str(path), source_type, owner_user, force, expires_at))
 
 
-def queue_size() -> int:
-    return _jobs.qsize()
-
-
 def requeue_unfinished() -> None:
     """After a restart, pick up documents (knowledge and users' own) that never finished."""
     rows = storage().documents.unfinished()

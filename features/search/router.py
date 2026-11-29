@@ -1,4 +1,4 @@
-"""GET /api/search - search the indexed knowledge base (no answer is generated)."""
+"""GET /api/search - administrators only: search the indexed knowledge base (no answer is generated)."""
 from __future__ import annotations
 
 from typing import Literal
@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from backend.core.config import settings
-from backend.features.auth.deps import get_current_user
+from backend.features.auth.deps import require_admin
 from backend.core.embeddings import EmbeddingError
 from backend.features.search.search import search_by_mode
 from backend.features.users.models import User
@@ -16,7 +16,7 @@ router = APIRouter(tags=["search"])
 
 @router.get("/search")
 def search(
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_admin),
     q: str = Query(..., min_length=2, description="The question to search for"),
     k: int = Query(5, ge=1, le=20, description="How many results to return"),
     mode: Literal["vector", "keyword", "hybrid"] | None = Query(

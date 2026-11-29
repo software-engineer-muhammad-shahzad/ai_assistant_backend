@@ -71,15 +71,6 @@ def save_sources(session_id: int, body: source_selection.SourcesBody, user: User
     return {"sources": db_call(save)}
 
 
-@router.get("/chat/sources/knowledge")
-def selectable_knowledge(q: str | None = Query(None, max_length=200), at: Paging = Depends(paging),
-                         user: User = Depends(get_current_user)) -> dict:
-    """The READY knowledge documents the "Search in" panel can select (search by name, paged)."""
-    items, total = db_call(storage().documents.list_selectable, "KNOWLEDGE", None, q, at.page, at.page_size, utcnow())
-    return page_of([{"doc_id": i["doc_id"], "file_name": i["file_name"], "file_type": i["file_type"],
-                     "page_count": i["page_count"]} for i in items], total, at.page, at.page_size)
-
-
 @router.get("/chat/sources/my-documents")
 def selectable_my_documents(q: str | None = Query(None, max_length=200), at: Paging = Depends(paging),
                             user: User = Depends(get_current_user)) -> dict:

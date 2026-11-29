@@ -2,13 +2,11 @@
 from __future__ import annotations
 
 import time
-from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
 from backend.core.config import settings
-from backend.core.timeutil import utcnow
 from backend.features.documents import uploads, user_files
 from backend.features.documents.ingestion import pipeline, worker
 from backend.storage import storage

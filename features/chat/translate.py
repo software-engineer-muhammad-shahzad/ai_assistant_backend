@@ -49,10 +49,6 @@ class Translation:
     seconds: float = 0.0
     error: str | None = None
 
-    @property
-    def translated(self) -> bool:
-        return self.english_query is not None
-
 
 def detect_language(text: str) -> str:
     """"english" or a non-English label: "urdu" (Arabic script only), "mixed" (Arabic script + Latin

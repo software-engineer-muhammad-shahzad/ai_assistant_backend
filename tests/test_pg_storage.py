@@ -5,8 +5,6 @@ the real safety_ai database."""
 from __future__ import annotations
 
 import os
-import subprocess
-import sys
 from array import array
 from datetime import timedelta
 from types import SimpleNamespace
@@ -364,7 +362,7 @@ def hybrid(pg, monkeypatch):
 
 def test_hybrid_search_fuses_the_vector_and_keyword_results(hybrid, pg, fake_embed):
     make_keyword_corpus(pg)
-    rows = hybrid.search.hybrid_search("noise decibels plant", 10, "e1001")
+    rows = hybrid.search.search_by_mode("noise decibels plant", 10, "hybrid", "e1001")
     assert rows[0]["file_name"] == "noise.txt" and rows[0]["vector_rank"] == 1 and rows[0]["keyword_rank"] == 1
     assert rows[0]["rrf_score"] == pytest.approx(2 / (settings.rrf_k + 1), abs=1e-5) and rows[0]["keyword_score"] > 0
     only_vector = hybrid.search.search_by_mode("noise decibels plant", 10, "vector", "e1001")

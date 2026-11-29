@@ -437,11 +437,16 @@ def test_chat_input_is_validated(user_client, body):
     assert user_client.post("/api/chat", json=body).status_code == 422
 
 
-def test_the_search_route_finds_chunks_without_an_answer(user_client, docs, fake_llm):
-    r = user_client.get("/api/search?q=near miss corrective action&k=3&mode=hybrid")
+def test_the_search_route_is_for_administrators_only(user_client, anon):
+    url = "/api/search?q=near miss corrective action"
+    assert user_client.get(url).status_code == 403 and anon.get(url).status_code == 401
+
+
+def test_the_search_route_finds_chunks_without_an_answer(admin_client, docs, fake_llm):
+    r = admin_client.get("/api/search?q=near miss corrective action&k=3&mode=hybrid")
     body = r.json()
     assert r.status_code == 200 and body["mode"] == "hybrid" and body["count"] >= 1 and fake_llm.calls == []
     first = body["results"][0]
     assert first["file_name"] == "near_miss.txt" and first["similarity"] == first["vector_similarity"]
     assert {"vector_rank", "keyword_score", "rrf_score"} <= set(first) and "embed" in body["timings_ms"]
-    assert user_client.get("/api/search?q=x").status_code == 422 and user_client.get("/api/search?q=abc&mode=bad").status_code == 422
+    assert admin_client.get("/api/search?q=x").status_code == 422 and admin_client.get("/api/search?q=abc&mode=bad").status_code == 422

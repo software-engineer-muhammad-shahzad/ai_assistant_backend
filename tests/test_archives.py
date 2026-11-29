@@ -2,8 +2,8 @@
 the reminder, and the question texts of archived months.
 
 "Today" is fixed to 1 December 2026 with a keep period of 2 months: October and November stay in the database,
-September and older are ready. The test data is created by the same tool the administrator uses
-(features/archives/make_test_data.py)."""
+September and older are ready. The test data is created by the helper
+(tests/make_test_data.py)."""
 from __future__ import annotations
 
 import csv
@@ -14,8 +14,10 @@ from datetime import date
 
 import pytest
 
+import make_test_data
+
 from backend.core.timeutil import local_text
-from backend.features.archives import files, make_test_data, service
+from backend.features.archives import files, service
 from backend.features.system import maintenance
 
 DEC_1 = date(2026, 12, 1)
@@ -404,3 +406,13 @@ def test_the_storage_report_counts_chat_history(admin_client, old_data):
     assert chat_part["label"].startswith("Chat history") and chat_part["bytes"] > 0
     assert next(b for b in r["breakdown"] if b["key"] == "AUDIT_LOG")["bytes"] > 0
     assert sum(b["bytes"] for b in r["breakdown"]) == r["used_bytes"]
+
+
+# ------------------------------------------------------------------ the test-data helper
+
+def test_the_test_data_helper_refuses_a_database_that_is_not_a_test_database(monkeypatch):
+    from backend.core.config import settings
+    monkeypatch.setattr(settings, "pg_database", "safety_ai")
+    monkeypatch.setattr(make_test_data, "transaction", lambda: pytest.fail("the database must not be opened"))
+    with pytest.raises(RuntimeError, match="only written into a test_ database"):
+        make_test_data.make()

@@ -1,7 +1,8 @@
 fastapi
 uvicorn[standard]
 httpx
-pymupdf
+ollama==0.6.3
+pymupdf==2.1
 python-docx
 python-pptx
 openpyxl
@@ -9,7 +10,6 @@ pandas
 pillow
 pytesseract
 langchain-text-splitters
-watchdog
 python-multipart
 
 argon2-cffi

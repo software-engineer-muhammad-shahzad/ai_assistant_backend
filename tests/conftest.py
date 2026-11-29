@@ -22,7 +22,6 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[2]          # D:\ai_assitant
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-os.environ["STARTUP_EXTRACT_FILE"] = ""
 
 import db_guard  # noqa: E402  (tests/db_guard.py)
 

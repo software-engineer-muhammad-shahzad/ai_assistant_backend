@@ -32,7 +32,6 @@ import re
 from backend.core.config import settings
 
 TAGS = ("<followups>", "</followups>")
-_OPEN = re.compile(r"<\s*followups\s*>", re.I)
 _ANY = re.compile(r"<\s*/?\s*followups\s*>", re.I)   # opening, or a stray closing tag
 _CLOSE = re.compile(r"<\s*/\s*followups\s*>", re.I)
 
@@ -265,9 +264,3 @@ def clean_message(text: str) -> str:
     if enabled():
         text = extract_plain(text)[0]
     return text
-
-
-def strip_block(text: str) -> str:
-    """Remove a <followups> block (and anything after its tag) from a finished message."""
-    found = _ANY.search(text)
-    return text[: found.start()].rstrip() if found else text
