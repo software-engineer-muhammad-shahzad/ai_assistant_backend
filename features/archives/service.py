@@ -14,6 +14,7 @@ All database access goes through storage() (chats, audit); the files are handled
 from __future__ import annotations
 
 import csv
+import heapq
 import io
 import json
 from collections.abc import Iterator
@@ -351,11 +352,14 @@ def _month_overlaps(month: str, date_from: datetime | None, date_to: datetime | 
 
 def search(kind: str, user: str | None, action: str | None, date_from: datetime | None, date_to: datetime | None,
            page: int, page_size: int) -> dict:
-    """Find records in the archive files (nothing is imported into the database). Newest first."""
+    """Find records in the archive files (nothing is imported into the database). Newest first, then the id, so a record
+    never moves between pages. Only the newest page * page_size matches are kept while the files are read."""
     if kind not in files.KINDS:
         raise HTTPException(status_code=422, detail="type must be chats or audit.")
     needle = (user or "").strip().lower()
-    hits: list[dict] = []
+    keep = page * page_size
+    newest: list[tuple] = []          # a heap of (time, id, order read, record): the smallest is dropped first
+    total = 0
     truncated = False
     for manifest in sorted(files.manifests(kind), key=lambda m: m["month"], reverse=True):
         month = manifest["month"]
@@ -372,26 +376,31 @@ def search(kind: str, user: str | None, action: str | None, date_from: datetime 
                 if kind == "audit":
                     if action and record["action"] != action.upper():
                         continue
-                    hits.append({"month": month, **record})
+                    number, hit = record["audit_id"], {"month": month, **record}
                 else:
                     questions = sum(1 for m in record["messages"] if m["role"] == "user")
-                    hits.append({"month": month, "session_id": record["session_id"], "title": record["title"],
-                                 "created_at": record["created_at"], "updated_at": record["updated_at"], "user": record["user"],
-                                 "questions": questions, "deleted_by_user": record.get("deleted_by_user", False)})
-                if len(hits) >= MAX_HITS:
+                    number = record["session_id"]
+                    hit = {"month": month, "session_id": record["session_id"], "title": record["title"],
+                           "created_at": record["created_at"], "updated_at": record["updated_at"], "user": record["user"],
+                           "questions": questions, "deleted_by_user": record.get("deleted_by_user", False)}
+                total += 1
+                entry = (when or "", number, total, hit)
+                if len(newest) < keep:
+                    heapq.heappush(newest, entry)
+                else:
+                    heapq.heappushpop(newest, entry)
+                if total >= MAX_HITS:
                     truncated = True
                     break
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"The archive {kind}/{month} cannot be read: {exc}")
         if truncated:
             break
-    key = "updated_at" if kind == "chats" else "event_time"
-    hits.sort(key=lambda h: h[key], reverse=True)
+    ordered = [entry[-1] for entry in sorted(newest, reverse=True)]
+    items = ordered[(page - 1) * page_size:page * page_size]
     if kind == "audit":
-        _fill_archived_questions(hits)
-    start = (page - 1) * page_size
-    return {"items": hits[start:start + page_size], "total": len(hits), "page": page, "page_size": page_size,
-            "truncated": truncated}
+        _fill_archived_questions(items)             # only for the rows that are shown
+    return {"items": items, "total": total, "page": page, "page_size": page_size, "truncated": truncated}
 
 
 def _fill_archived_questions(rows: list[dict]) -> None:

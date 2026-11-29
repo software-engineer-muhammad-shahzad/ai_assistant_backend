@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 
-from backend.core.http import db_call
+from backend.core.http import Paging, db_call, paging
 from backend.core.timeutil import to_utc_naive
 from backend.features.archives import files, service
 from backend.features.auth.deps import require_admin
@@ -31,12 +31,12 @@ def reminder(_: User = Depends(require_admin)) -> dict:
 @router.get("/search")
 def search(type: str = Query("audit"), user: str | None = None, action: str | None = None,
            date_from: datetime | None = Query(None), date_to: datetime | None = Query(None),
-           page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=100), _: User = Depends(require_admin)) -> dict:
+           at: Paging = Depends(paging), _: User = Depends(require_admin)) -> dict:
     """Search the archive files directly (no import). `date_to` as a plain date includes that whole day."""
     start, end = to_utc_naive(date_from), to_utc_naive(date_to)
     if end is not None and end == end.replace(hour=0, minute=0, second=0, microsecond=0):
         end += timedelta(days=1)
-    return service.search(type, user, action, start, end, page, page_size)
+    return service.search(type, user, action, start, end, at.page, at.page_size)
 
 
 @router.get("/view/{month}/{session_id}")

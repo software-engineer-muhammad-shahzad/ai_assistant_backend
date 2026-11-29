@@ -10,7 +10,7 @@ from typing import Iterator
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
-from backend.core.http import db_call
+from backend.core.http import Paging, db_call, page_of, paging
 from backend.core.timeutil import to_utc_naive, utcnow
 from backend.features.audit import service as audit_log
 from backend.features.auth.deps import require_admin
@@ -38,13 +38,12 @@ def get_audit(
     date_from: datetime | None = Query(None, description="UTC, e.g. 2026-11-01 or 2026-11-01T08:00:00"),
     date_to: datetime | None = Query(None, description="UTC; a date alone includes that whole day"),
     success: bool | None = None,
-    page: int = Query(1, ge=1),
-    page_size: int = Query(50, ge=1, le=500),
+    at: Paging = Depends(paging),
     _: User = Depends(require_admin),
 ) -> dict:
-    items, total = db_call(audit_log.query, page, page_size,
-                       **_filters(user, department_id, action, date_from, date_to, success))
-    return {"items": items, "total": total, "page": page, "page_size": page_size}
+    items, total = db_call(audit_log.query, at.page, at.page_size,
+                           **_filters(user, department_id, action, date_from, date_to, success))
+    return page_of(items, total, at.page, at.page_size)
 
 
 CSV_COLUMNS = ("audit_id", "event_time", "username", "full_name", "department", "user_role", "action", "target_type",

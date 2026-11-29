@@ -81,7 +81,7 @@ def test_the_users_list_filters_pages_and_counts(on_pg, admin_client, make_user,
     index_text("mine.txt", "my own document text", owner="e1001")
     users.update_user(a.user.user_id, account_expires_at=utcnow() - timedelta(days=1))                 # one expired account
     body = admin_client.get("/api/users?page_size=2").json()
-    assert body["total"] == 4 and len(body["items"]) == 2                                          # admin + 3
+    assert body["total"] == 4 and len(body["items"]) == 4 and body["page_size"] == 10                # admin + 3
     assert [u["last_name"] for u in admin_client.get("/api/users").json()["items"]] == sorted(
         u["last_name"] for u in admin_client.get("/api/users").json()["items"])
     assert {u["employee_no"] for u in admin_client.get("/api/users?search=BILAL").json()["items"]} == {"e1002"}
@@ -290,7 +290,7 @@ def test_chat_attachments_expire_after_chat_attachment_days_and_go_with_the_chat
     fake_llm.say("ok")
     sid = kind(ask(user_client, "calibration certificate", attached_file_name="cert.txt"), "session")[0]["session_id"]
     assert on_pg.sql("SELECT chat_session_id FROM documents WHERE file_name = 'cert.txt'") == [(sid,)]
-    item = next(d for d in user_client.get("/api/my/documents").json() if d["file_name"] == "cert.txt")
+    item = next(d for d in user_client.get("/api/my/documents").json()["items"] if d["file_name"] == "cert.txt")
     assert item["chat_session_id"] == sid and item["chat_title"] == "calibration certificate"
     assert user_client.get(f"/api/chats/{sid}/files").json() == {"files": ["cert.txt"]}
     on_pg.sql("UPDATE documents SET expires_at = now() - interval '1 minute' WHERE file_name = 'tab.txt'")

@@ -106,7 +106,7 @@ def test_where_a_file_came_from_survives_the_indexing(pg):
     add(pg, "cert.txt", CERT, source="USER_UPLOAD", owner="e1001", origin="CHAT")
     add(pg, "tab.txt", NOISE, source="USER_UPLOAD", owner="e1001")
     assert {r[0]: r[1] for r in pg.sql("SELECT file_name, origin FROM documents")} == {"cert.txt": "CHAT", "tab.txt": "UPLOADS"}
-    assert pg.documents.list_own("e1001")[0]["origin"] in ("CHAT", "UPLOADS")
+    assert pg.documents.list_own_page("e1001", 1, 10)[0][0]["origin"] in ("CHAT", "UPLOADS")
     pg.documents.mark_pending("/files/e1001/cert.txt", "cert.txt", "txt", "hash-cert.txt", "USER_UPLOAD", "e1001", None, "UPLOADS")
     assert dict(pg.sql("SELECT file_name, origin FROM documents"))["cert.txt"] == "CHAT"        # same READY file: unchanged
     pg.documents.mark_pending("/files/e1001/cert.txt", "cert.txt", "txt", "new-hash", "USER_UPLOAD", "e1001", None, "UPLOADS")
@@ -123,7 +123,7 @@ def test_failed_pending_and_the_error_text(pg):
 
 def test_times_are_naive_utc(pg):
     add(pg, "a.txt", "text", source="USER_UPLOAD", owner="e1001", expires=utcnow() + timedelta(days=5))
-    row = pg.documents.list_own("e1001")[0]
+    row = pg.documents.list_own_page("e1001", 1, 10)[0][0]
     for key in ("uploaded_at", "indexed_at", "expires_at"):
         assert row[key].tzinfo is None, key
     assert abs((row["uploaded_at"] - utcnow()).total_seconds()) < 30
@@ -138,9 +138,11 @@ def test_reading_and_listing_documents(pg):
     assert pg.documents.get(99999) is None
     assert pg.documents.get_own(mine, "e1001")["file_name"] == "mine.txt" and pg.documents.get_own(mine, "e1002") is None
     assert pg.documents.get_own(kb, "e1001") is None
-    assert sorted(d["file_name"] for d in pg.documents.list_visible("e1001", None)) == ["kb.txt", "mine.txt"]       # not theirs.txt
-    assert [d["file_name"] for d in pg.documents.list_visible("e1001", "knowledge")] == ["kb.txt"]
-    assert [d["file_name"] for d in pg.documents.list_own("e1001")] == ["mine.txt"] and theirs
+    def visible(source_type):
+        return pg.documents.list_visible_page("e1001", source_type, None, None, None, 1, 10)
+
+    assert sorted(d["file_name"] for d in visible(None)[0]) == ["kb.txt", "mine.txt"] and visible(None)[1] == 2     # not theirs.txt
+    assert [d["file_name"] for d in visible("knowledge")[0]] == ["kb.txt"] and theirs
     items, total = pg.documents.list_own_page("e1001", 1, 10)
     assert total == 1 and items[0]["doc_id"] == mine and set(items[0]) >= {"origin", "chat_session_id", "expires_at"}
     assert pg.documents.knowledge_exists("/files/kb/kb.txt") and not pg.documents.knowledge_exists("/files/e1001/mine.txt")

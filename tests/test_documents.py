@@ -23,7 +23,7 @@ def files(name="ladders.txt", data=TEXT, kind="text/plain"):
 
 
 def names(client, path="/api/documents"):
-    return sorted(d["file_name"] if "file_name" in d else d["name"] for d in client.get(path).json())
+    return sorted(d["file_name"] if "file_name" in d else d["name"] for d in client.get(path).json()["items"])
 
 
 # ------------------------------------------------------------------ knowledge base
@@ -35,7 +35,7 @@ def test_admin_uploads_a_document_and_it_is_indexed(admin_client, inline_worker,
     row = db.documents()["ladders.txt"]
     assert row["status"] == "READY" and row["source_type"] == "KNOWLEDGE" and row["chunk_count"] >= 1
     assert list(Path(settings.upload_staging_dir).iterdir()) == []            # the staging copy is removed after indexing
-    listed = admin_client.get("/api/documents?source_type=KNOWLEDGE").json()
+    listed = admin_client.get("/api/documents?source_type=KNOWLEDGE").json()["items"]
     assert [d["file_name"] for d in listed] == ["ladders.txt"] and listed[0]["can_reindex"] is False
     assert "file_path" not in listed[0]
     assert audit_events("DOC_UPLOAD")[0]["details"] == {"file_name": "ladders.txt", "size_bytes": len(TEXT), "source_type": "KNOWLEDGE"}
@@ -93,7 +93,7 @@ def test_delete_removes_the_row_the_chunks_and_a_managed_file(admin_client, db, 
     path.write_bytes(TEXT)
     assert pipeline.ingest_file(path).status == "INDEXED"
     doc_id = db.documents()["old.txt"]["doc_id"]
-    assert admin_client.get("/api/documents").json()[0]["can_reindex"] is True      # the file is still there
+    assert admin_client.get("/api/documents").json()["items"][0]["can_reindex"] is True      # the file is still there
     r = admin_client.delete(f"/api/documents/{doc_id}")
     assert r.json() == {"deleted": True, "file_removed": True} and not path.exists()
     assert db.count("documents") == 0 and db.count("document_chunks") == 0   # chunks went with the document
@@ -173,7 +173,7 @@ def test_a_document_without_text_ends_as_failed_and_is_shown(admin_client, inlin
     admin_client.post("/api/documents/upload", files=files("blank.txt", b"   \n  "))
     row = db.documents()["blank.txt"]
     assert row["status"] == "FAILED" and "No text could be extracted" in row["error_message"]
-    listed = admin_client.get("/api/documents").json()[0]
+    listed = admin_client.get("/api/documents").json()["items"][0]
     assert listed["status"] == "FAILED" and "No text" in listed["error_message"]
 
 
@@ -192,7 +192,7 @@ def test_a_full_disk_marks_the_document_failed_with_a_clear_message(admin_client
     row = db.documents()["big.txt"]
     assert row["status"] == "FAILED" and row["error_message"] == MESSAGE_FULL
     assert db.count("document_chunks") == 0                                          # nothing half-saved
-    assert admin_client.get("/api/documents").json()[0]["error_message"] == MESSAGE_FULL
+    assert admin_client.get("/api/documents").json()["items"][0]["error_message"] == MESSAGE_FULL
 
 
 def test_upload_is_rejected_at_once_when_even_the_first_row_does_not_fit(admin_client, user_client, inline_worker, db, pg):
@@ -221,7 +221,7 @@ def test_a_user_uploads_lists_and_deletes_a_document(make_user, login, inline_wo
     assert (row["source_type"], row["owner_user"], row["status"]) == ("USER_UPLOAD", "e1001", "READY")
     stored = Path(settings.user_uploads_dir) / "e1001" / "notes.txt"
     assert stored.is_file()                                                       # kept in the user's own folder
-    item = client.get("/api/my/documents").json()[0]
+    item = client.get("/api/my/documents").json()["items"][0]
     assert item["file_name"] == "notes.txt" and item["status"] == "READY" and item["expires_at"].endswith("Z")
     expires = row["doc_id"] and storage().documents.get_own(row["doc_id"], "e1001")
     assert expires["file_name"] == "notes.txt"
@@ -250,7 +250,7 @@ def test_nobody_touches_another_users_documents(make_user, login, inline_worker,
     owner, other = login(make_user("e1001")), login(make_user("e1002"))
     owner.post("/api/my/documents", files=files("secret.txt"))
     doc_id = db.documents()["secret.txt"]["doc_id"]
-    assert other.get("/api/my/documents").json() == []
+    assert other.get("/api/my/documents").json()["items"] == []
     assert other.delete(f"/api/my/documents/{doc_id}").status_code == 404
     assert other.put(f"/api/my/documents/{doc_id}", files=[("file", ("secret.txt", TEXT, "text/plain"))]).status_code == 404
     assert "secret.txt" in db.documents()

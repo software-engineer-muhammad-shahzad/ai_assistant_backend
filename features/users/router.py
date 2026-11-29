@@ -8,7 +8,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from backend.core.http import db_call, page_of
+from backend.core.http import Paging, db_call, page_of, paging
 from backend.core.timeutil import to_utc_naive, utcnow
 from backend.features.audit import service as audit_log
 from backend.features.audit.service import audit
@@ -103,12 +103,11 @@ def list_users(
     department_id: int | None = None,
     role: Literal["ADMIN", "USER"] | None = None,
     status: Literal["active", "disabled", "locked", "expired"] | None = None,
-    page: int = Query(1, ge=1),
-    page_size: int = Query(25, ge=1, le=200),
+    at: Paging = Depends(paging),
     _: User = Depends(require_admin),
 ) -> dict:
-    items, total = _db(user_service.list_users, search, department_id, role, status, page, page_size)
-    return page_of(items, total, page, page_size)
+    items, total = _db(user_service.list_users, search, department_id, role, status, at.page, at.page_size)
+    return page_of(items, total, at.page, at.page_size)
 
 
 @router.get("/{user_id}")
@@ -119,23 +118,21 @@ def get_user(user_id: int, _: User = Depends(require_admin)) -> dict:
 
 
 @router.get("/{user_id}/activity")
-def user_activity(user_id: int, page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=200),
-                  _: User = Depends(require_admin)) -> dict:
+def user_activity(user_id: int, at: Paging = Depends(paging), _: User = Depends(require_admin)) -> dict:
     """What the user did, and what was done to them (newest first)."""
     user = target_user(user_id)
-    items, total = _db(audit_log.query, page, page_size, user=None, department_id=None, action=None,
+    items, total = _db(audit_log.query, at.page, at.page_size, user=None, department_id=None, action=None,
                        date_from=None, date_to=None, success=None,
                        involving_user=(user.user_id, user.user_id))
-    return page_of(items, total, page, page_size)
+    return page_of(items, total, at.page, at.page_size)
 
 
 @router.get("/{user_id}/documents")
-def user_documents(user_id: int, page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=200),
-                   _: User = Depends(require_admin)) -> dict:
+def user_documents(user_id: int, at: Paging = Depends(paging), _: User = Depends(require_admin)) -> dict:
     """The user's own (chat) documents."""
     user = target_user(user_id)
-    items, total = _db(storage().documents.list_own_page, user.username, page, page_size)
-    return page_of(items, total, page, page_size)
+    items, total = _db(storage().documents.list_own_page, user.username, at.page, at.page_size)
+    return page_of(items, total, at.page, at.page_size)
 
 
 # ------------------------------------------------------------------ create / edit

@@ -327,8 +327,9 @@ def test_search_reads_the_archive_files_by_user_action_and_date(admin_client, ol
     sept = admin_client.get("/api/admin/archives/search?type=audit&date_from=2026-09-01&date_to=2026-09-30").json()
     assert sept["total"] == 10 and all(i["event_time"].startswith("2026-09") for i in sept["items"])
     assert admin_client.get("/api/admin/archives/search?type=audit&date_from=2026-10-01").json()["total"] == 0
-    page = admin_client.get("/api/admin/archives/search?type=audit&page=2&page_size=8").json()
-    assert len(page["items"]) == 8 and page["total"] == 20 and page["page"] == 2
+    page = admin_client.get("/api/admin/archives/search?type=audit&page=2&page_size=10").json()
+    assert len(page["items"]) == 10 and page["total"] == 20 and page["page"] == 2
+    assert page["items"] == body["items"][10:20]
     assert admin_client.get("/api/admin/archives/search?type=nothing").status_code == 422
 
 

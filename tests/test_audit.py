@@ -78,8 +78,8 @@ def test_filters_by_user_action_success_and_department(admin_client, events):
     assert get("action=NOT_REAL").get("detail") and admin_client.get("/api/audit?action=NOT_REAL").status_code == 422
     assert get("success=false")["total"] == 1 and get("success=true")["total"] == 4      # (the admin logged in too)
     assert get(f"department_id={b.department['department_id']}")["total"] == 2
-    page = get("page=2&page_size=3")
-    assert page["total"] == 5 and len(page["items"]) == 2 and page["page"] == 2
+    page = get("page=2&page_size=10")
+    assert page["total"] == 5 and page["items"] == [] and page["page"] == 2            # (more pages: test_paging.py)
     times = [e["event_time"] for e in get("page_size=10")["items"]]
     assert times == sorted(times, reverse=True)                                                   # newest first
 

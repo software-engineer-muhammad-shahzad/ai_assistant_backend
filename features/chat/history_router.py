@@ -4,7 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
 
-from backend.core.http import db_call, page_of
+from backend.core.http import Paging, db_call, page_of, paging
 from backend.features.auth.deps import get_current_user
 from backend.core.timeutil import iso, utcnow
 from backend.features.chat import attachments, history
@@ -28,10 +28,9 @@ class RenameRequest(BaseModel):
 
 
 @router.get("/chats")
-def list_chats(page: int = Query(1, ge=1), page_size: int = Query(30, ge=1, le=100),
-               user: User = Depends(get_current_user)) -> dict:
-    items, total = db_call(history.list_chats, user.user_id, page, page_size)
-    return page_of(items, total, page, page_size)
+def list_chats(at: Paging = Depends(paging), user: User = Depends(get_current_user)) -> dict:
+    items, total = db_call(history.list_chats, user.user_id, at.page, at.page_size)
+    return page_of(items, total, at.page, at.page_size)
 
 
 @router.get("/chats/{session_id}")
@@ -73,22 +72,22 @@ def save_sources(session_id: int, body: source_selection.SourcesBody, user: User
 
 
 @router.get("/chat/sources/knowledge")
-def selectable_knowledge(q: str | None = Query(None, max_length=200), page: int = Query(1, ge=1),
-                         page_size: int = Query(30, ge=1, le=100), user: User = Depends(get_current_user)) -> dict:
+def selectable_knowledge(q: str | None = Query(None, max_length=200), at: Paging = Depends(paging),
+                         user: User = Depends(get_current_user)) -> dict:
     """The READY knowledge documents the "Search in" panel can select (search by name, paged)."""
-    items, total = db_call(storage().documents.list_selectable, "KNOWLEDGE", None, q, page, page_size, utcnow())
+    items, total = db_call(storage().documents.list_selectable, "KNOWLEDGE", None, q, at.page, at.page_size, utcnow())
     return page_of([{"doc_id": i["doc_id"], "file_name": i["file_name"], "file_type": i["file_type"],
-                     "page_count": i["page_count"]} for i in items], total, page, page_size)
+                     "page_count": i["page_count"]} for i in items], total, at.page, at.page_size)
 
 
 @router.get("/chat/sources/my-documents")
-def selectable_my_documents(q: str | None = Query(None, max_length=200), page: int = Query(1, ge=1),
-                            page_size: int = Query(30, ge=1, le=100), user: User = Depends(get_current_user)) -> dict:
+def selectable_my_documents(q: str | None = Query(None, max_length=200), at: Paging = Depends(paging),
+                            user: User = Depends(get_current_user)) -> dict:
     """The user's OWN READY, not expired uploads (My Uploads files and chat attachments). Never anybody else's."""
-    items, total = db_call(storage().documents.list_selectable, "USER_UPLOAD", user.username, q, page, page_size, utcnow())
+    items, total = db_call(storage().documents.list_selectable, "USER_UPLOAD", user.username, q, at.page, at.page_size, utcnow())
     return page_of([{"doc_id": i["doc_id"], "file_name": i["file_name"], "file_type": i["file_type"],
                      "page_count": i["page_count"], "origin": i["origin"], "expires_at": iso(i["expires_at"])}
-                    for i in items], total, page, page_size)
+                    for i in items], total, at.page, at.page_size)
 
 
 @router.get("/chats/{session_id}/files")

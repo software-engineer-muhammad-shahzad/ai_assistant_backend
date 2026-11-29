@@ -47,8 +47,9 @@ def can_manage_knowledge(user: User) -> bool:
     return user.is_admin or active_grant(user.user_id) is not None
 
 
-def list_grants(user_id: int) -> list[dict]:
-    return [_grant(g) for g in storage().permissions.list_for_user(user_id)]
+def list_grants(user_id: int, page: int = 1, page_size: int = 20) -> tuple[list[dict], int]:
+    items, total = storage().permissions.list_for_user_page(user_id, page, page_size)
+    return [_grant(g) for g in items], total
 
 
 def get_grant(grant_id: int) -> dict | None:

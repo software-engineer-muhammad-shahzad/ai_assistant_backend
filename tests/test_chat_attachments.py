@@ -51,7 +51,7 @@ def client(make_user, login, inline_worker):
 def test_a_chat_attachment_is_marked_chat_and_a_my_uploads_file_is_marked_uploads(client, db, audit_events):
     assert upload(client, "from_chat.txt", "CHAT")["origin"] == "CHAT"
     assert upload(client, "from_tab.txt")["origin"] == "UPLOADS"
-    mine = {d["file_name"]: d for d in client.get("/api/my/documents").json()}
+    mine = {d["file_name"]: d for d in client.get("/api/my/documents").json()["items"]}
     assert (mine["from_chat.txt"]["origin"], mine["from_tab.txt"]["origin"]) == ("CHAT", "UPLOADS")
     assert mine["from_chat.txt"]["status"] == "READY"                                    # the origin survives the indexing
     assert upload(client, "x.txt", "chat")["origin"] == "CHAT"                           # not case sensitive
@@ -65,7 +65,7 @@ def test_chat_attachments_and_my_uploads_have_their_own_expiry_days(client, monk
     monkeypatch.setattr(settings, "user_upload_days", 9)
     chat_reply, tab_reply = upload(client, "c.txt", "CHAT"), upload(client, "t.txt")
     assert chat_reply["expires_in_days"] == 2 and tab_reply["expires_in_days"] == 9
-    mine = {d["file_name"]: d for d in client.get("/api/my/documents").json()}
+    mine = {d["file_name"]: d for d in client.get("/api/my/documents").json()["items"]}
     from datetime import datetime
     days = {n: (datetime.fromisoformat(d["expires_at"].rstrip("Z")) - utcnow()).total_seconds() / 86400 for n, d in mine.items()}
     assert 1.9 < days["c.txt"] < 2.01 and 8.9 < days["t.txt"] < 9.01
@@ -84,10 +84,10 @@ def test_knowledge_documents_never_expire(index_text, db):
 def test_a_replaced_file_keeps_its_origin(client, db):
     upload(client, "cert.txt", "CHAT")
     upload(client, "cert.txt", "CHAT", CERT + b" Version two.")
-    assert [d["origin"] for d in client.get("/api/my/documents").json()] == ["CHAT"]
-    row = client.get("/api/my/documents").json()[0]
+    assert [d["origin"] for d in client.get("/api/my/documents").json()["items"]] == ["CHAT"]
+    row = client.get("/api/my/documents").json()["items"][0]
     r = client.put(f"/api/my/documents/{row['doc_id']}", files=[("file", ("cert.txt", CERT + b" Three.", "text/plain"))])
-    assert r.status_code == 200 and client.get("/api/my/documents").json()[0]["origin"] == "CHAT"
+    assert r.status_code == 200 and client.get("/api/my/documents").json()["items"][0]["origin"] == "CHAT"
 
 
 # ------------------------------------------------------------------ My Uploads shows them
@@ -96,7 +96,7 @@ def test_my_uploads_lists_a_chat_attachment_with_its_chat(client, fake_llm):
     upload(client, "cert.txt", "CHAT")
     fake_llm.say("ok")
     sid = session_of(ask(client, "what is in this document", attached_file_name="cert.txt"))
-    item = client.get("/api/my/documents").json()[0]
+    item = client.get("/api/my/documents").json()["items"][0]
     assert item["origin"] == "CHAT" and item["chat_session_id"] == sid and item["expires_at"].endswith("Z")
     assert item["chat_title"] == "what is in this document"
     client.delete(f"/api/chats/{sid}")                                                   # the link goes when the chat is deleted
@@ -104,7 +104,7 @@ def test_my_uploads_lists_a_chat_attachment_with_its_chat(client, fake_llm):
 
 def test_a_file_not_yet_used_in_a_chat_has_no_chat_link(client):
     upload(client, "cert.txt", "CHAT")
-    item = client.get("/api/my/documents").json()[0]
+    item = client.get("/api/my/documents").json()["items"][0]
     assert item["origin"] == "CHAT" and item["chat_session_id"] is None and item["chat_title"] is None
 
 
@@ -129,7 +129,7 @@ def test_removing_the_chip_only_detaches_the_file(client, fake_llm, db):
     assert client.delete(f"/api/chats/{sid}/attachment").status_code == 204
     assert client.get(f"/api/chats/{sid}").json()["attached"] is None
     assert "cert.txt" in db.documents() and stored("cert.txt").is_file()                  # the file is still there
-    assert client.get("/api/my/documents").json()[0]["file_name"] == "cert.txt"
+    assert client.get("/api/my/documents").json()["items"][0]["file_name"] == "cert.txt"
 
 
 # ------------------------------------------------------------------ deleting a chat
@@ -185,7 +185,7 @@ def test_another_users_chat_and_files_are_untouched(client, make_user, login, fa
     fake_llm.say("ok")
     sid = session_of(ask(client, "what is in this document", attached_file_name="cert.txt"))
     client.delete(f"/api/chats/{sid}")
-    assert [d["file_name"] for d in other.get("/api/my/documents").json()] == ["cert.txt"] and stored("cert.txt", "e1002").is_file()
+    assert [d["file_name"] for d in other.get("/api/my/documents").json()["items"]] == ["cert.txt"] and stored("cert.txt", "e1002").is_file()
     assert other.get(f"/api/chats/{sid}/files").status_code == 404
 
 

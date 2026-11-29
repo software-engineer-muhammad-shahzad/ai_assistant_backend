@@ -32,13 +32,15 @@ class PostgresPermissionStore(PermissionStore):
                 "ORDER BY g.valid_until DESC LIMIT 1", {"id": user_id, "p": permission, "now": now}).fetchone()
         return _grant(row) if row else None
 
-    def list_for_user(self, user_id) -> list[dict]:
+    def list_for_user_page(self, user_id, page, page_size) -> tuple[list[dict], int]:
         with transaction() as conn:
+            total = int(conn.execute("SELECT COUNT(*) FROM user_permissions WHERE user_id = %s", (user_id,)).fetchone()[0])
             rows = conn.execute(
                 f"SELECT {_COLUMNS}, TRIM(a.first_name || ' ' || a.last_name) FROM user_permissions g "
-                "LEFT JOIN app_users a ON a.user_id = g.granted_by WHERE g.user_id = %s ORDER BY g.grant_id DESC",
-                (user_id,)).fetchall()
-        return [_grant(r) for r in rows]
+                "LEFT JOIN app_users a ON a.user_id = g.granted_by WHERE g.user_id = %(u)s ORDER BY g.grant_id DESC "
+                "OFFSET %(off)s ROWS FETCH NEXT %(n)s ROWS ONLY",
+                {"u": user_id, "off": (page - 1) * page_size, "n": page_size}).fetchall()
+        return [_grant(r) for r in rows], total
 
     def get(self, grant_id) -> dict | None:
         with transaction() as conn:

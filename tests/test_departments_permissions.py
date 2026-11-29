@@ -154,7 +154,7 @@ def test_the_grant_that_ends_last_is_the_active_one(person, admin):
     short = permissions.create_grant(person.user.user_id, admin.user.user_id, now - timedelta(hours=1), now + timedelta(days=1), "a")
     long = permissions.create_grant(person.user.user_id, admin.user.user_id, now - timedelta(hours=1), now + timedelta(days=9), "b")
     assert permissions.active_grant(person.user.user_id)["grant_id"] == long["grant_id"]
-    assert [g["grant_id"] for g in permissions.list_grants(person.user.user_id)] == [long["grant_id"], short["grant_id"]]
+    assert [g["grant_id"] for g in permissions.list_grants(person.user.user_id)[0]] == [long["grant_id"], short["grant_id"]]
 
 
 def test_knowledge_endpoints_follow_the_permission(admin_client, person, login, inline_worker):

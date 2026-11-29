@@ -10,12 +10,24 @@ from datetime import datetime
 import psycopg
 from pgvector import Vector
 
-from backend.storage.base import (LIST_COLUMNS, OWN_COLUMNS, DeletedDocument, DocumentStore, IngestStart)
+from backend.storage.base import (FILE_KINDS, LIST_COLUMNS, OWN_COLUMNS, DeletedDocument, DocumentStore, IngestStart)
 from backend.storage.errors import StorageFull
 from backend.storage.postgres.connection import transaction
 
 INSERT_BATCH = 200          # chunks per executemany call
 MAX_ERROR_CHARS = 1000      # what is stored in documents.error_message
+
+
+def _name_pattern(text: str) -> str:
+    """A LIKE pattern for "the name contains this text": % and _ typed by a person are ordinary characters."""
+    text = text.strip().lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{text}%"
+
+
+def _of_kind(source_type: str, owner_user: str | None) -> tuple[str, dict]:
+    if owner_user is None:
+        return "source_type = %(st)s", {"st": source_type}
+    return "source_type = %(st)s AND owner_user = %(o)s", {"st": source_type, "o": owner_user}
 
 
 def vector_of(values) -> Vector:
@@ -161,22 +173,65 @@ class PostgresDocumentStore(DocumentStore):
                 "AND source_type = 'USER_UPLOAD' AND owner_user = %s", (doc_id, owner_user)).fetchone()
         return None if row is None else {"doc_id": row[0], "file_name": row[1], "file_path": row[2], "origin": row[3]}
 
-    def list_visible(self, owner_user, source_type) -> list[dict]:
-        sql = (f"SELECT {', '.join(LIST_COLUMNS)}, file_path FROM documents WHERE (source_type = 'KNOWLEDGE' "
-               "OR (source_type = 'USER_UPLOAD' AND owner_user = %(me)s))")
+    def list_visible_page(self, owner_user, source_type, query, status, kind, page, page_size) -> tuple[list[dict], int]:
+        source_type = source_type.upper() if source_type else None
         params: dict = {"me": owner_user}
-        if source_type:
-            sql += " AND source_type = %(st)s"
-            params["st"] = source_type.upper()
-        sql += " ORDER BY uploaded_at DESC NULLS LAST, doc_id DESC"
+        if source_type == "KNOWLEDGE":
+            where = ["source_type = 'KNOWLEDGE'"]
+        else:
+            where = ["(source_type = 'KNOWLEDGE' OR (source_type = 'USER_UPLOAD' AND owner_user = %(me)s))"]
+            if source_type:
+                where.append("source_type = %(st)s")
+                params["st"] = source_type
+        if query and query.strip():
+            where.append("LOWER(file_name) LIKE %(q)s ESCAPE '\\'")
+            params["q"] = _name_pattern(query)
+        if status:
+            where.append("status = %(status)s")
+            params["status"] = status.upper()
+        if kind == "image":
+            where.append("LOWER(COALESCE(file_type, '')) <> ALL(%(kinds)s::text[])")
+            params["kinds"] = list(FILE_KINDS)
+        elif kind:
+            where.append("LOWER(file_type) = %(kind)s")
+            params["kind"] = kind.lower()
+        clause = " AND ".join(where)
         with transaction() as conn:
-            rows = conn.execute(sql, params).fetchall()
+            total = int(conn.execute(f"SELECT COUNT(*) FROM documents WHERE {clause}", params).fetchone()[0])
+            rows = conn.execute(
+                f"SELECT {', '.join(LIST_COLUMNS)}, file_path FROM documents WHERE {clause} "
+                "ORDER BY uploaded_at DESC, doc_id DESC OFFSET %(off)s ROWS FETCH NEXT %(n)s ROWS ONLY",
+                {**params, "off": (page - 1) * page_size, "n": page_size}).fetchall()
         documents = []
         for *values, file_path in rows:
             item = dict(zip(LIST_COLUMNS, values))
             item["file_path"] = file_path
             documents.append(item)
-        return documents
+        return documents, total
+
+    def counts_by_status(self, source_type, owner_user, active_limit) -> dict:
+        where, params = _of_kind(source_type, owner_user)
+        with transaction() as conn:
+            total, chunks, failed, active = conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(chunk_count), 0), COUNT(*) FILTER (WHERE status = 'FAILED'), "
+                f"COUNT(*) FILTER (WHERE status IN ('PENDING', 'PROCESSING')) FROM documents WHERE {where}",
+                params).fetchone()
+            names = conn.execute(
+                f"SELECT file_name FROM documents WHERE {where} AND status IN ('PENDING', 'PROCESSING') "
+                "ORDER BY doc_id LIMIT %(n)s", {**params, "n": active_limit}).fetchall() if active else []
+        return {"total": int(total), "chunks": int(chunks), "failed": int(failed), "active": int(active),
+                "active_names": [r[0] for r in names]}
+
+    def statuses_by_name(self, source_type, owner_user, names) -> dict[str, dict]:
+        if not names:
+            return {}
+        where, params = _of_kind(source_type, owner_user)
+        with transaction() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT ON (file_name) file_name, status, error_message FROM documents "
+                f"WHERE {where} AND file_name = ANY(%(names)s::text[]) ORDER BY file_name, doc_id DESC",
+                {**params, "names": list(names)}).fetchall()
+        return {name: {"status": status, "error_message": error} for name, status, error in rows}
 
     def valid_ids(self, doc_ids, source_type, owner_user, now) -> set[int]:
         ids = sorted({int(i) for i in doc_ids})
@@ -208,8 +263,7 @@ class PostgresDocumentStore(DocumentStore):
             params["o"] = owner_user
         if query and query.strip():
             where.append("LOWER(d.file_name) LIKE %(q)s ESCAPE '\\'")
-            text = query.strip().lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            params["q"] = f"%{text}%"
+            params["q"] = _name_pattern(query)
         clause = " AND ".join(where)
         columns = ("doc_id", "file_name", "file_type", "page_count", "origin", "expires_at")
         with transaction() as conn:
@@ -228,20 +282,13 @@ class PostgresDocumentStore(DocumentStore):
                 "AND file_name = %s ORDER BY doc_id DESC LIMIT 1", (owner_user, file_name)).fetchone()
         return dict(zip(columns, row)) if row else None
 
-    def list_own(self, owner_user) -> list[dict]:
-        with transaction() as conn:
-            rows = conn.execute(
-                f"SELECT {', '.join(OWN_COLUMNS)} FROM documents WHERE source_type = 'USER_UPLOAD' AND owner_user = %s "
-                "ORDER BY uploaded_at DESC NULLS LAST, doc_id DESC", (owner_user,)).fetchall()
-        return [dict(zip(OWN_COLUMNS, row)) for row in rows]
-
     def list_own_page(self, owner_user, page, page_size) -> tuple[list[dict], int]:
         with transaction() as conn:
             total = int(conn.execute("SELECT COUNT(*) FROM documents WHERE owner_user = %s AND source_type = 'USER_UPLOAD'",
                                      (owner_user,)).fetchone()[0])
             rows = conn.execute(
                 f"SELECT {', '.join(OWN_COLUMNS)} FROM documents WHERE owner_user = %(u)s AND source_type = 'USER_UPLOAD' "
-                "ORDER BY uploaded_at DESC NULLS LAST, doc_id DESC OFFSET %(off)s ROWS FETCH NEXT %(n)s ROWS ONLY",
+                "ORDER BY uploaded_at DESC, doc_id DESC OFFSET %(off)s ROWS FETCH NEXT %(n)s ROWS ONLY",
                 {"u": owner_user, "off": (page - 1) * page_size, "n": page_size}).fetchall()
         return [dict(zip(OWN_COLUMNS, row)) for row in rows], total
 

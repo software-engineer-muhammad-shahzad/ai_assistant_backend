@@ -130,8 +130,8 @@ def test_the_list_is_newest_first_with_pagination(user_client, docs, fake_llm):
     ids = [session_of(ask(user_client, f"near miss corrective action number {n}")) for n in range(3)]
     body = user_client.get("/api/chats").json()
     assert body["total"] == 3 and [c["id"] for c in body["items"]] == ids[::-1]
-    page = user_client.get("/api/chats?page=2&page_size=2").json()
-    assert [c["id"] for c in page["items"]] == [ids[0]] and page["total"] == 3
+    page = user_client.get("/api/chats?page=2&page_size=10").json()
+    assert page["items"] == [] and page["total"] == 3                                   # (more pages: test_paging.py)
     ask(user_client, "near miss corrective action again", ids[0])
     assert user_client.get("/api/chats").json()["items"][0]["id"] == ids[0]           # an update moves it to the top
     assert user_client.get("/api/chats?page=0").status_code == 422

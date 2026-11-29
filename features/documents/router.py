@@ -10,14 +10,17 @@ them in a thread pool.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 
 from backend.core.config import settings
+from backend.core.http import Paging, db_call, page_of, paging
 from backend.features.audit.service import audit
 from backend.features.auth.deps import get_current_user, require_knowledge_manager
 from backend.features.documents.ingestion.pipeline import mark_pending
 from backend.features.documents.ingestion.worker import enqueue, staging_dir
+from backend.features.documents.summary import summary
 from backend.features.documents.uploads import save_upload
 from backend.features.users.models import User
 from backend.storage import storage
@@ -79,22 +82,29 @@ def upload_documents(
 @router.get("")
 def list_documents(
     source_type: str | None = Query(default=None),
+    q: str | None = Query(None, max_length=200, description="part of the file name"),
+    status: Literal["ready", "processing", "pending", "failed", "archived"] | None = None,
+    kind: Literal["pdf", "docx", "pptx", "xlsx", "csv", "txt", "image"] | None = None,
+    at: Paging = Depends(paging),
     user: User = Depends(get_current_user),
-) -> list[dict]:
-    """Knowledge base documents plus the caller's own chat files, newest first.
+) -> dict:
+    """One page of the knowledge base documents plus the caller's own chat files, newest first.
     Other people's chat files are never listed. Optional ?source_type=KNOWLEDGE."""
-    try:
-        rows = storage().documents.list_visible(user.username, source_type)
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"Database error: {exc}")
-    documents = []
+    rows, total = db_call(storage().documents.list_visible_page, user.username, source_type, q, status, kind,
+                          at.page, at.page_size)
     for item in rows:
         file_path = item.pop("file_path")
         # Re-index needs the original file. Indexed uploads are not
         # kept on disk, so only documents whose file still exists can be re-indexed.
         item["can_reindex"] = bool(file_path) and Path(file_path).is_file()
-        documents.append(item)
-    return documents
+    return page_of(rows, total, at.page, at.page_size)
+
+
+@router.get("/summary")
+def knowledge_summary(watch: list[str] | None = Query(None, description="file names to report the status of"),
+                      _: User = Depends(get_current_user)) -> dict:
+    """Totals of the whole knowledge base (documents, chunks, failed, still being read)."""
+    return db_call(summary, "KNOWLEDGE", None, watch)
 
 
 def _get_document(doc_id: int) -> dict:

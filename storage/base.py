@@ -89,10 +89,20 @@ class DocumentStore(ABC):
         """doc_id, file_name, file_path, origin of a USER_UPLOAD owned by `owner_user` (None otherwise)."""
 
     @abstractmethod
-    def list_visible(self, owner_user: str, source_type: str | None) -> list[dict]:
-        """Knowledge documents plus the caller's own uploads, newest first. Each dict has doc_id,
-        file_name, file_type, source_type, status, page_count, chunk_count, error_message,
-        uploaded_at, indexed_at and file_path."""
+    def list_visible_page(self, owner_user: str, source_type: str | None, query: str | None, status: str | None,
+                          kind: str | None, page: int, page_size: int) -> tuple[list[dict], int]:
+        """One page of the knowledge documents plus the caller's own uploads, newest first (then doc_id), and the
+        total. Filters, applied before paging: `query` (part of the file name), `status` ("READY", ...) and `kind`
+        (one of FILE_KINDS, or "image" = any other type). Each dict has the LIST_COLUMNS and file_path."""
+
+    @abstractmethod
+    def counts_by_status(self, source_type: str, owner_user: str | None, active_limit: int) -> dict:
+        """Numbers over ALL documents of this kind (for one owner when given): {"total", "chunks", "failed",
+        "active" (PENDING or PROCESSING), "active_names" (at most `active_limit` of their file names)}."""
+
+    @abstractmethod
+    def statuses_by_name(self, source_type: str, owner_user: str | None, names: list[str]) -> dict[str, dict]:
+        """{file_name: {"status", "error_message"}} of the newest document with each name that exists."""
 
     @abstractmethod
     def valid_ids(self, doc_ids: list[int], source_type: str, owner_user: str | None, now: datetime) -> set[int]:
@@ -115,12 +125,9 @@ class DocumentStore(ABC):
         doc_id, file_name, status, error_message, page_count, expires_at. None when there is none."""
 
     @abstractmethod
-    def list_own(self, owner_user: str) -> list[dict]:
-        """The user's own uploads, newest first (OWN_COLUMNS, datetimes as they are)."""
-
-    @abstractmethod
     def list_own_page(self, owner_user: str, page: int, page_size: int) -> tuple[list[dict], int]:
-        """One page of the user's own uploads and the total count (OWN_COLUMNS)."""
+        """One page of the user's own uploads, newest first (then doc_id), and the total count (OWN_COLUMNS,
+        datetimes as they are)."""
 
     @abstractmethod
     def inspect_by_path(self, file_path: str) -> tuple[dict | None, int]:
@@ -159,6 +166,7 @@ OWN_COLUMNS = ("doc_id", "file_name", "file_type", "status", "page_count", "chun
                "error_message", "uploaded_at", "indexed_at", "expires_at", "origin", "chat_session_id")
 LIST_COLUMNS = ("doc_id", "file_name", "file_type", "source_type", "status", "page_count",
                 "chunk_count", "error_message", "uploaded_at", "indexed_at")
+FILE_KINDS = ("pdf", "docx", "pptx", "xlsx", "csv", "txt")      # every other file type counts as "image"
 
 
 # ------------------------------------------------------------------ search
@@ -287,15 +295,15 @@ class DepartmentStore(ABC):
 
 class PermissionStore(ABC):
     """Temporary permission grants. A grant is a dict: grant_id, user_id, permission, granted_by,
-    granted_at, valid_from, valid_until, reason, revoked_at, revoked_by (+ granted_by_name in list_for_user)."""
+    granted_at, valid_from, valid_until, reason, revoked_at, revoked_by (+ granted_by_name in list_for_user_page)."""
 
     @abstractmethod
     def active(self, user_id: int, permission: str, now: datetime) -> dict | None:
         """The grant valid at `now` (the one ending last), or None."""
 
     @abstractmethod
-    def list_for_user(self, user_id: int) -> list[dict]:
-        """Newest first, with the name of the admin who granted it."""
+    def list_for_user_page(self, user_id: int, page: int, page_size: int) -> tuple[list[dict], int]:
+        """One page, newest first, with the name of the admin who granted it, and the total."""
 
     @abstractmethod
     def get(self, grant_id: int) -> dict | None: ...

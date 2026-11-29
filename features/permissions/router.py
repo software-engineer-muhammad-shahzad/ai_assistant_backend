@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from backend.core.config import settings
-from backend.core.http import db_call
+from backend.core.http import Paging, db_call, page_of, paging
 from backend.core.timeutil import to_utc_naive, utcnow
 from backend.features.audit.service import audit
 from backend.features.auth.deps import require_admin
@@ -27,9 +27,11 @@ class GrantRequest(BaseModel):
 
 
 @router.get("/users/{user_id}/permissions")
-def list_permissions(user_id: int, _: User = Depends(require_admin)) -> dict:
+def list_permissions(user_id: int, at: Paging = Depends(paging), _: User = Depends(require_admin)) -> dict:
+    """The user's grants, newest first."""
     target_user(user_id)
-    return {"items": db_call(permissions_service.list_grants, user_id)}
+    items, total = db_call(permissions_service.list_grants, user_id, at.page, at.page_size)
+    return page_of(items, total, at.page, at.page_size)
 
 
 @router.post("/users/{user_id}/permissions", status_code=201)

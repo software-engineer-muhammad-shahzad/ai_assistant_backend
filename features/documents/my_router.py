@@ -12,11 +12,13 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 
 from backend.core.config import settings
+from backend.core.http import Paging, db_call, page_of, paging
 from backend.core.timeutil import iso, utcnow
 from backend.features.audit.service import audit
 from backend.features.auth.deps import get_current_user
 from backend.features.documents.ingestion.pipeline import mark_pending
 from backend.features.documents.ingestion.worker import enqueue
+from backend.features.documents.summary import summary
 from backend.features.documents.uploads import save_upload
 from backend.features.documents.user_files import remove_user_file
 from backend.features.users.models import User
@@ -64,22 +66,22 @@ def _exists(dest: Path, user: User) -> bool:
 
 
 @router.get("")
-def list_my_documents(user: User = Depends(get_current_user)) -> list[dict]:
-    try:
-        rows = storage().documents.list_own(user.username)
-    except Exception as exc:
-        raise _db_error(exc)
-    try:
-        titles = storage().chats.titles(user.user_id, [r["chat_session_id"] for r in rows if r["chat_session_id"]])
-    except Exception as exc:
-        raise _db_error(exc)
-    items = []
+def list_my_documents(at: Paging = Depends(paging), user: User = Depends(get_current_user)) -> dict:
+    """One page of your own documents, newest first."""
+    rows, total = db_call(storage().documents.list_own_page, user.username, at.page, at.page_size)
+    titles = db_call(storage().chats.titles, user.user_id, [r["chat_session_id"] for r in rows if r["chat_session_id"]])
     for item in rows:
         for key in ("uploaded_at", "indexed_at", "expires_at"):
             item[key] = iso(item[key])
         item["chat_title"] = titles.get(item["chat_session_id"])      # None when the chat was deleted
-        items.append(item)
-    return items
+    return page_of(rows, total, at.page, at.page_size)
+
+
+@router.get("/summary")
+def my_documents_summary(watch: list[str] | None = Query(None, description="file names to report the status of"),
+                         user: User = Depends(get_current_user)) -> dict:
+    """Totals of your own documents (all of them, whatever page is shown)."""
+    return db_call(summary, "USER_UPLOAD", user.username, watch)
 
 
 @router.get("/status")
