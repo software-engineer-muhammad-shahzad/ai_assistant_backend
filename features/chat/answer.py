@@ -27,7 +27,7 @@ from collections.abc import Iterator
 
 from backend.core import llm
 from backend.core.config import settings
-from backend.features.chat import docqa, followups, records, sources as source_selection, translate
+from backend.features.chat import docqa, followups, records, scopes, sources as source_selection, translate
 from backend.core.embeddings import EmbeddingError
 from backend.features.search.selection import Selection, select_chunks
 
@@ -44,7 +44,7 @@ def llm_options() -> dict:
     prompt, with the rules, would be cut off)."""
     return {**LLM_OPTIONS, "num_ctx": THINKING_NUM_CTX} if llm.thinks() else dict(LLM_OPTIONS)
 
-NOT_FOUND = "I could not find this in the approved documents."
+NOT_FOUND = scopes.NOT_FOUND_ALL            # from the department profile
 
 SYSTEM_PROMPT = (
     "You are a safety assistant for an organization. Answer ONLY from the provided "
@@ -259,7 +259,7 @@ def stream_answer(
                 yield {"type": "table", **table}
             elif not plan.has_documents:
                 yield {"type": "sources", "sources": []}
-                yield {"type": "token", "text": "No query in the records catalog fits this question."}
+                yield {"type": "token", "text": records.NO_MATCH}
                 yield {"type": "done"}
                 return
     if note:

@@ -15,7 +15,8 @@ from __future__ import annotations
 
 from backend.core.config import settings
 
-NOT_CONNECTED = "The database records are not connected yet."
+NOT_CONNECTED = settings.profile.texts["records_not_connected"]        # both from the department profile
+NO_MATCH = settings.profile.texts["records_no_match"]
 
 
 def available() -> bool:

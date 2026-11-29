@@ -12,6 +12,8 @@ import json
 import re
 from pathlib import Path
 
+from backend.core.config import settings
+
 SUMMARY, KEY_POINTS, KEY_FACTS, QUOTES = "summary", "key_points", "key_facts", "quotes"
 TASKS = (SUMMARY, KEY_POINTS, KEY_FACTS, QUOTES)
 
@@ -19,11 +21,12 @@ WORDS_FILE = Path(__file__).with_name("scope_words.json")
 
 THIS_DOC, MY_UPLOADS, KNOWLEDGE = "THIS_DOC", "MY_UPLOADS", "KNOWLEDGE"      # what the words talk about
 
-NOT_FOUND_SINGLE = "This document does not mention this."
-NOT_FOUND_SELECTED = "The selected documents do not mention this."
-NOT_FOUND_KNOWLEDGE = "The policies, SOPs, regulations and directives do not mention this."
-NOT_FOUND_MINE = "Your uploaded documents do not mention this."
-NOT_FOUND_ALL = "I could not find this in the approved documents."
+# the "not in the documents" sentences come from the department profile (profile.toml, [texts])
+NOT_FOUND_SINGLE = settings.profile.texts["not_found_single"]
+NOT_FOUND_SELECTED = settings.profile.texts["not_found_selected"]
+NOT_FOUND_KNOWLEDGE = settings.profile.texts["not_found_knowledge"]
+NOT_FOUND_MINE = settings.profile.texts["not_found_mine"]
+NOT_FOUND_ALL = settings.profile.texts["not_found_all"]
 NOT_FOUND_TEXTS = (NOT_FOUND_SINGLE, NOT_FOUND_SELECTED, NOT_FOUND_KNOWLEDGE, NOT_FOUND_MINE, NOT_FOUND_ALL)
 
 

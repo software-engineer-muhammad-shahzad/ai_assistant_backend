@@ -4,12 +4,27 @@ import tempfile
 
 from dotenv import load_dotenv
 
+from backend.core.profile import DEFAULT_PROFILE, UPLOAD_TYPES, effective_settings, load_profile
+
 # Always load backend/.env, no matter which folder uvicorn is started from
 BACKEND_DIR = Path(__file__).resolve().parents[1]      # the backend/ folder
 load_dotenv(BACKEND_DIR / ".env")
 
+# The department profile (names, texts, and the defaults of the department's settings), read once at start.
+DEPARTMENT_PROFILE = os.getenv("DEPARTMENT_PROFILE") or DEFAULT_PROFILE
+PROFILES_DIR = os.getenv("PROFILES_DIR") or str(BACKEND_DIR / "profiles")
+PROFILE = load_profile(DEPARTMENT_PROFILE, PROFILES_DIR)
+# the department's settings: the profile's values, replaced by the ones set in .env / the environment
+_department, _from_env = effective_settings(PROFILE, os.environ)
+print(f"[profile] '{PROFILE.id}' ({PROFILE.file}); settings from .env / the environment: "
+      f"{', '.join(_from_env) or 'none'}", flush=True)
+
 
 class Settings:
+    department_profile: str = DEPARTMENT_PROFILE
+    profiles_dir: str = PROFILES_DIR
+    profile = PROFILE
+
     # The chatbot's own database: PostgreSQL + pgvector. The password has no default and is never printed or logged.
     pg_host: str = os.getenv("PG_HOST") or "localhost"
     pg_port: int = int(os.getenv("PG_PORT") or "5432")
@@ -29,10 +44,10 @@ class Settings:
     # Thinking effort of gpt-oss models: low | medium | high (Qwen uses QWEN_THINK; other models are sent nothing)
     think_level: str = os.getenv("THINK_LEVEL", "low").strip().lower()
     # Files attached with the paperclip in a chat are removed after this many days (My Uploads files: USER_UPLOAD_DAYS)
-    chat_attachment_days: int = int(os.getenv("CHAT_ATTACHMENT_DAYS") or "5")
+    chat_attachment_days: int = _department["chat_attachment_days"]
     # The records database (Oracle 12c, read-only) is not connected yet: the "Records database" choice in the chat
     # stays disabled until this is true and a query catalog exists (features/chat/records.py)
-    records_enabled: bool = os.getenv("RECORDS_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+    records_enabled: bool = _department["records_enabled"]
     # One attached document up to this many characters goes to the model whole; larger ones are read in parts
     doc_full_text_max_chars: int = int(os.getenv("DOC_FULL_TEXT_MAX_CHARS") or "12000")
     # Qwen3 / Qwen3.5 models take only think = true or false (false = faster on a laptop)
@@ -51,11 +66,11 @@ class Settings:
     search_top_k: int = int(os.getenv("SEARCH_TOP_K", "20"))
 
     # Language of the answer to an Urdu / mixed question: "english" or "same_as_question"
-    answer_language: str = os.getenv("ANSWER_LANGUAGE", "english").strip().lower()
+    answer_language: str = _department["answer_language"]
 
     # Suggested follow-up questions under an answer (written by the same chat model, in the
     # same call as the answer). 0 = off, at most 5.
-    followup_suggestions: int = int(os.getenv("FOLLOWUP_SUGGESTIONS") or "3")
+    followup_suggestions: int = _department["followup_suggestions"]
 
     # Hybrid search: "vector", "keyword" (full-text search) or "hybrid" (both, merged)
     search_mode: str = os.getenv("SEARCH_MODE", "hybrid").strip().lower()
@@ -77,7 +92,7 @@ class Settings:
         "TESSERACT_CMD", r"C:\Program Files\Tesseract-OCR\tesseract.exe"
     )
     # Language codes installed in Tesseract, joined with "+", e.g. "eng+ara"
-    ocr_langs: str = os.getenv("OCR_LANGS", "eng")
+    ocr_langs: str = _department["ocr_langs"]
 
     # Knowledge base folder: reserved for files placed there by hand (the later
     # folder scan). The upload button does NOT save files here any more.
@@ -91,7 +106,8 @@ class Settings:
         "UPLOAD_STAGING_DIR",
         str(Path(tempfile.gettempdir()) / "safety_assistant_uploads"),
     )
-    max_upload_mb: int = int(os.getenv("MAX_UPLOAD_MB", "50"))
+    max_upload_mb: int = _department["max_upload_mb"]
+    allowed_upload_types: tuple = _department["allowed_upload_types"]
 
     # Test helper: file (name inside backend/, or a full path) whose extracted
     # text is printed in the terminal when the server starts. Empty = off.
@@ -128,8 +144,8 @@ class Settings:
     # Audit rows older than this are removed by the daily background job
     # Monthly archiving (admin only, never automatic). Complete calendar months older than this many months
     # are "ready to archive"; the newest ones stay in the database. The files go to ARCHIVE_DIR (outside the database).
-    chat_keep_months: int = int(os.getenv("CHAT_KEEP_MONTHS") or "2")
-    audit_keep_months: int = int(os.getenv("AUDIT_KEEP_MONTHS") or "2")
+    chat_keep_months: int = _department["chat_keep_months"]
+    audit_keep_months: int = _department["audit_keep_months"]
     archive_dir: str = os.getenv("ARCHIVE_DIR") or r"D:\ai_assitant\archives"
 
     # Backups (python -m backend.ops.backup): one folder per run in BACKUP_DIR (outside the project); the newest
@@ -145,14 +161,10 @@ class Settings:
     user_uploads_dir: str = os.getenv("USER_UPLOADS_DIR") or str(
         BACKEND_DIR / "user_uploads"
     )
-    user_upload_days: int = int(os.getenv("USER_UPLOAD_DAYS", "5"))
+    user_upload_days: int = _department["user_upload_days"]
 
     # ---- Offline speech (models are on disk; nothing is ever downloaded) ----
-    speech_enabled: bool = os.getenv("SPEECH_ENABLED", "true").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-    )
+    speech_enabled: bool = _department["speech_enabled"]
     # speech-to-text: faster-whisper, CTranslate2 model folder
     whisper_model_dir: str = (
         os.getenv("WHISPER_MODEL_DIR")
@@ -201,10 +213,15 @@ ANSWER_LANGUAGES = ("english", "same_as_question")
 if settings.answer_language not in ANSWER_LANGUAGES:
     print(
         f"[config] ANSWER_LANGUAGE '{settings.answer_language}' is not valid "
-        f"(use one of {', '.join(ANSWER_LANGUAGES)}); using 'english'.",
+        f"(use one of {', '.join(ANSWER_LANGUAGES)}); using '{PROFILE.settings['answer_language']}'.",
         flush=True,
     )
-    settings.answer_language = "english"
+    settings.answer_language = PROFILE.settings["answer_language"]
+unknown_types = [t for t in settings.allowed_upload_types if t not in UPLOAD_TYPES]
+if unknown_types or not settings.allowed_upload_types:
+    print(f"[config] ALLOWED_UPLOAD_TYPES is not valid (possible: {', '.join(UPLOAD_TYPES)}); using the profile's list.",
+          flush=True)
+    settings.allowed_upload_types = PROFILE.settings["allowed_upload_types"]
 
 if not 1 <= settings.pg_port <= 65535:
     print("[config] PG_PORT must be between 1 and 65535; using 5432.", flush=True)
@@ -226,17 +243,17 @@ if settings.backup_keep < 1:
     print("[config] BACKUP_KEEP must be at least 1; using 14.", flush=True)
     settings.backup_keep = 14
 if settings.chat_attachment_days < 1:
-    print("[config] CHAT_ATTACHMENT_DAYS must be at least 1; using 5.", flush=True)
-    settings.chat_attachment_days = 5
+    print(f"[config] CHAT_ATTACHMENT_DAYS must be at least 1; using {PROFILE.settings['chat_attachment_days']}.", flush=True)
+    settings.chat_attachment_days = PROFILE.settings["chat_attachment_days"]
 if settings.doc_full_text_max_chars < 2000:
     print("[config] DOC_FULL_TEXT_MAX_CHARS must be at least 2000; using 12000.", flush=True)
     settings.doc_full_text_max_chars = 12000
 if settings.chat_keep_months < 1:
-    print("[config] CHAT_KEEP_MONTHS must be at least 1; using 2.", flush=True)
-    settings.chat_keep_months = 2
+    print(f"[config] CHAT_KEEP_MONTHS must be at least 1; using {PROFILE.settings['chat_keep_months']}.", flush=True)
+    settings.chat_keep_months = PROFILE.settings["chat_keep_months"]
 if settings.audit_keep_months < 1:
-    print("[config] AUDIT_KEEP_MONTHS must be at least 1; using 2.", flush=True)
-    settings.audit_keep_months = 2
+    print(f"[config] AUDIT_KEEP_MONTHS must be at least 1; using {PROFILE.settings['audit_keep_months']}.", flush=True)
+    settings.audit_keep_months = PROFILE.settings["audit_keep_months"]
 
 THINK_LEVELS = ("low", "medium", "high")
 if settings.think_level not in THINK_LEVELS:
@@ -253,10 +270,10 @@ if settings.ollama_timeout_seconds <= 0:
 if not 0 <= settings.followup_suggestions <= 5:
     print(
         f"[config] FOLLOWUP_SUGGESTIONS {settings.followup_suggestions} is not valid "
-        "(use 0 to 5, 0 = off); using 3.",
+        f"(use 0 to 5, 0 = off); using {PROFILE.settings['followup_suggestions']}.",
         flush=True,
     )
-    settings.followup_suggestions = 3
+    settings.followup_suggestions = PROFILE.settings["followup_suggestions"]
 
 SEARCH_MODES = ("vector", "keyword", "hybrid")
 if settings.search_mode not in SEARCH_MODES:
