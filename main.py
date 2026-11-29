@@ -26,7 +26,6 @@ from backend.features.permissions.router import router as permissions_router
 from backend.features.search.router import router as search_router
 from backend.features.speech.router import router as speech_router
 from backend.features.system.health import router as health_router
-from backend.features.system.profile_router import router as profile_router
 from backend.features.system.maintenance import start_maintenance
 from backend.features.system.storage_usage import router as storage_usage_router
 from backend.features.users.router import router as users_router
@@ -91,7 +90,7 @@ api = APIRouter(prefix="/api")
 for feature_router in (
     auth_router, users_router, departments_router, permissions_router, audit_router,
     storage_usage_router, documents_router, my_documents_router, search_router, chat_router, chat_history_router, archives_router,
-    speech_router, health_router, profile_router,
+    speech_router, health_router,
 ):
     api.include_router(feature_router)
 

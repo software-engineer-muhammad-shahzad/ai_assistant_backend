@@ -10,6 +10,9 @@ from fastapi import UploadFile
 
 from backend.core.config import settings
 
+ALLOWED_EXTENSIONS = (
+    "pdf", "docx", "pptx", "xlsx", "csv", "txt", "jpg", "jpeg", "png", "tif", "tiff",
+)
 _WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL",
                      *(f"COM{i}" for i in range(1, 10)),
                      *(f"LPT{i}" for i in range(1, 10))}
@@ -35,10 +38,10 @@ def save_upload(upload: UploadFile, dest_dir: Path, limit_bytes: int) -> tuple[P
     original = upload.filename or ""
     safe = clean_filename(original)
     ext = safe.rpartition(".")[2].lower() if "." in safe else ""
-    if ext not in settings.allowed_upload_types:         # from the department profile
+    if ext not in ALLOWED_EXTENSIONS:
         return None, 0, (
             f"'{original}' is not a supported file type. "
-            f"Allowed: {', '.join(settings.allowed_upload_types)}."
+            f"Allowed: {', '.join(ALLOWED_EXTENSIONS)}."
         )
 
     tmp = dest_dir / f".{uuid.uuid4().hex}.part"

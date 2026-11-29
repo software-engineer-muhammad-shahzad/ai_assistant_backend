@@ -23,7 +23,6 @@ ROOT = Path(__file__).resolve().parents[2]          # D:\ai_assitant
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 os.environ["STARTUP_EXTRACT_FILE"] = ""
-os.environ["DEPARTMENT_PROFILE"], os.environ["PROFILES_DIR"] = "safety", ""     # whatever backend/.env says
 
 import db_guard  # noqa: E402  (tests/db_guard.py)
 
@@ -157,8 +156,7 @@ def pinned_settings(monkeypatch, tmp_path, request):
         upload_staging_dir=str(tmp_path / "staging"), user_uploads_dir=str(tmp_path / "user_uploads"),
         knowledge_base_dir=str(tmp_path / "kb"),
         backup_dir=str(tmp_path / "backups"), backup_keep=14,          # never the real backup folder
-        pg_admin_user="postgres", ocr_langs="eng", records_enabled=False,
-        allowed_upload_types=("pdf", "docx", "pptx", "xlsx", "csv", "txt", "jpg", "jpeg", "png", "tif", "tiff"),
+        pg_admin_user="postgres",
     )
     if "real_models" in request.keywords:               # a real-model test uses the models named in backend/.env
         for name in ("chat_model", "think_level", "qwen_think"):

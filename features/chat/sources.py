@@ -21,18 +21,15 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
 from backend.core.timeutil import utcnow
-from backend.core.config import settings
 from backend.features.chat import scopes
 from backend.storage import storage
 
 KNOWLEDGE, MY_UPLOADS = "knowledge", "my_uploads"
 MAX_SELECTED = 500            # documents in one selection
 MAX_WHOLE_DOCS = 5            # documents that can be summarized in one request
-# what users see for the sources, from the department profile (the code names stay "knowledge" and "my_uploads")
-KNOWLEDGE_NAME = settings.profile.texts["source_knowledge"]
-MY_DOCUMENTS_NAME = settings.profile.texts["source_my_documents"]
-RECORDS_NAME = settings.profile.texts["source_records"]
-TITLES = {KNOWLEDGE: KNOWLEDGE_NAME, MY_UPLOADS: MY_DOCUMENTS_NAME}
+KNOWLEDGE_NAME = "Policies / SOPs / Regulations / Directives"       # what users see for the KNOWLEDGE source (the code name stays "knowledge")
+RECORDS_NAME = "Database records"
+TITLES = {KNOWLEDGE: KNOWLEDGE_NAME, MY_UPLOADS: "My documents"}
 
 NOT_AVAILABLE = "One of the selected documents is not available (it may have expired or been removed)."
 NOTHING_SELECTED = "Select at least one source."
@@ -123,7 +120,7 @@ def _label(selection: dict, names: dict[int, str]) -> str:
 @dataclass
 class Plan:
     selection: dict = field(default_factory=lambda: normalized(None))
-    label: str = f"{KNOWLEDGE_NAME} + {MY_DOCUMENTS_NAME}"
+    label: str = f"{KNOWLEDGE_NAME} + My documents"
     files: list[dict] = field(default_factory=list)       # the explicitly selected documents: doc_id, file_name, source
     task: str | None = None                                # a whole-document task (summary, key_points, key_facts, quotes)
     suggestion: dict | None = None
@@ -212,7 +209,7 @@ def suggest(question: str, selection: dict, attached: dict | None) -> dict | Non
         if normalized(selection) != normalized(only):
             return {"message": f"Search only “{attached['file_name']}”?", "sources": only}
     elif about == scopes.MY_UPLOADS and selection[KNOWLEDGE]["mode"] != "none":
-        return {"message": f"Search only {MY_DOCUMENTS_NAME}?",
+        return {"message": "Search only My documents?",
                 "sources": {"knowledge": {"mode": "none", "doc_ids": []}, "my_uploads": {"mode": "all", "doc_ids": []},
                             "records": False}}
     elif about == scopes.KNOWLEDGE and selection[MY_UPLOADS]["mode"] != "none":
