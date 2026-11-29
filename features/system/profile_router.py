@@ -10,9 +10,8 @@ router = APIRouter(tags=["profile"])
 
 @router.get("/profile")
 def get_profile() -> dict:
-    """PUBLIC display data of the department profile, listed field by field. Names and texts come from profile.toml.
-    The feature switches (only true or false) are the EFFECTIVE ones, so that the pages match what the application does
-    when backend/.env overrides a switch. No other setting, no limit, path or value from backend/.env is returned."""
+    """PUBLIC display data of the department profile, listed field by field. Everything comes from profile.toml:
+    no setting, limit, path or anything from backend/.env is ever returned."""
     profile = settings.profile
     return {
         "id": profile.id,
@@ -24,5 +23,5 @@ def get_profile() -> dict:
             "records": profile.texts["source_records"],
         },
         "texts": {"records_not_connected": profile.texts["records_not_connected"]},
-        "features": {"records_enabled": bool(settings.records_enabled)},
+        "features": {"records_enabled": profile.features["records_enabled"]},
     }
