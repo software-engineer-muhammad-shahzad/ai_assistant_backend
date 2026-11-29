@@ -132,6 +132,12 @@ class Settings:
     audit_keep_months: int = int(os.getenv("AUDIT_KEEP_MONTHS") or "2")
     archive_dir: str = os.getenv("ARCHIVE_DIR") or r"D:\ai_assitant\archives"
 
+    # Backups (python -m backend.ops.backup): one folder per run in BACKUP_DIR (outside the project); the newest
+    # BACKUP_KEEP are kept. PG_BIN is the bin folder of PostgreSQL (pg_dump, pg_restore).
+    backup_dir: str = os.getenv("BACKUP_DIR") or r"D:\safety_backups"
+    backup_keep: int = int(os.getenv("BACKUP_KEEP") or "14")
+    pg_bin: str = os.getenv("PG_BIN") or r"C:\Program Files\PostgreSQL\19\bin"
+
     # Users' own documents: kept in <USER_UPLOADS_DIR>/<employee_no>/ and removed
     # (file and index) USER_UPLOAD_DAYS after they are uploaded
     user_uploads_dir: str = os.getenv("USER_UPLOADS_DIR") or str(
@@ -214,6 +220,9 @@ if not settings.pg_password:
     # only the NAME of the setting is mentioned, never a value
     raise RuntimeError("PG_PASSWORD is required (set it in backend/.env).")
 
+if settings.backup_keep < 1:
+    print("[config] BACKUP_KEEP must be at least 1; using 14.", flush=True)
+    settings.backup_keep = 14
 if settings.chat_attachment_days < 1:
     print("[config] CHAT_ATTACHMENT_DAYS must be at least 1; using 5.", flush=True)
     settings.chat_attachment_days = 5
