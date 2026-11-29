@@ -137,6 +137,8 @@ class Settings:
     backup_dir: str = os.getenv("BACKUP_DIR") or r"D:\safety_backups"
     backup_keep: int = int(os.getenv("BACKUP_KEEP") or "14")
     pg_bin: str = os.getenv("PG_BIN") or r"C:\Program Files\PostgreSQL\19\bin"
+    # The PostgreSQL administrator, used only by "backup --restore" (its password is asked then, and never stored)
+    pg_admin_user: str = os.getenv("PG_ADMIN_USER") or "postgres"
 
     # Users' own documents: kept in <USER_UPLOADS_DIR>/<employee_no>/ and removed
     # (file and index) USER_UPLOAD_DAYS after they are uploaded

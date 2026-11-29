@@ -156,6 +156,7 @@ def pinned_settings(monkeypatch, tmp_path, request):
         upload_staging_dir=str(tmp_path / "staging"), user_uploads_dir=str(tmp_path / "user_uploads"),
         knowledge_base_dir=str(tmp_path / "kb"),
         backup_dir=str(tmp_path / "backups"), backup_keep=14,          # never the real backup folder
+        pg_admin_user="postgres",
     )
     if "real_models" in request.keywords:               # a real-model test uses the models named in backend/.env
         for name in ("chat_model", "think_level", "qwen_think"):

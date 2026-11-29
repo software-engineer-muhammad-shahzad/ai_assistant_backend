@@ -14,6 +14,9 @@ __pycache__/
 
 # Private data (anchored with "/" so that source folders such as features/archives are not affected)
 /user_uploads/
+# copies kept by "backup --restore" (and by the manual restore steps)
+/user_uploads_damaged*/
+/archives_damaged*/
 /knowledge_base/*
 !/knowledge_base/.gitkeep
 !/knowledge_base/README.md

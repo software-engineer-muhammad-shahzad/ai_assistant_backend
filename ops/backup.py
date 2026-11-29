@@ -4,6 +4,8 @@
     python -m backend.ops.backup --list                        show the existing backups
     python -m backend.ops.backup --test-restore [<folder>]     restore a backup (default: the newest) into a throwaway
                                                                database on the TEST server, check it, drop it again
+    python -m backend.ops.backup --restore <name | latest>     replace the DAMAGED real database and files with a
+                                                               backup, keeping the damaged copies (ops/restore.py)
 
 One folder per run, BACKUP_DIR\\<YYYY-MM-DD_HHMM>\\ (local time):
     safety_ai.dump    pg_dump custom format (-Fc) of the database
@@ -426,11 +428,16 @@ def main(argv: list[str] | None = None) -> int:
     action.add_argument("--list", action="store_true", help="show the existing backups")
     action.add_argument("--test-restore", nargs="?", const="", metavar="FOLDER",
                         help="restore a backup (default: the newest) into a throwaway database on the test server")
+    action.add_argument("--restore", metavar="NAME", help="replace the damaged database and files with the backup "
+                        "NAME (or 'latest'); asks before changing anything")
     args = parser.parse_args(argv)
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except (AttributeError, ValueError):
         pass
+    if args.restore is not None:
+        from backend.ops import restore
+        return restore.restore(args.restore)
     if args.list:
         return list_backups()
     if args.test_restore is not None:
