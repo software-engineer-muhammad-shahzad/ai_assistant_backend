@@ -58,6 +58,12 @@ class Settings:
     # same call as the answer). 0 = off, at most 5.
     followup_suggestions: int = int(os.getenv("FOLLOWUP_SUGGESTIONS") or "3")
 
+    # A follow-up question ("And for alkalis?") is rewritten into a complete question BEFORE the search, by the chat model,
+    # but only when the chat already has earlier messages. Failure or a timeout = the question is searched as typed.
+    condense_enabled: bool = os.getenv("CONDENSE_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+    condense_timeout_seconds: float = float(os.getenv("CONDENSE_TIMEOUT_SECONDS") or "45")
+    condense_turns: int = int(os.getenv("CONDENSE_TURNS") or "3")      # how many of the last question+answer pairs it reads
+
     # Hybrid search: "vector", "keyword" (full-text search) or "hybrid" (both, merged)
     search_mode: str = os.getenv("SEARCH_MODE", "hybrid").strip().lower()
     # Reciprocal Rank Fusion constant: score = sum of 1 / (RRF_K + rank)
@@ -266,6 +272,14 @@ if not 0 <= settings.followup_suggestions <= 5:
         flush=True,
     )
     settings.followup_suggestions = 3
+
+if settings.condense_timeout_seconds <= 0:
+    print("[config] CONDENSE_TIMEOUT_SECONDS must be above 0; using 45.", flush=True)
+    settings.condense_timeout_seconds = 45.0
+
+if not 1 <= settings.condense_turns <= 5:
+    print("[config] CONDENSE_TURNS must be 1 to 5; using 3.", flush=True)
+    settings.condense_turns = 3
 
 SEARCH_MODES = ("vector", "keyword", "hybrid")
 if settings.search_mode not in SEARCH_MODES:

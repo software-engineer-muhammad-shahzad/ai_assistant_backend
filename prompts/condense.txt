@@ -1,0 +1,26 @@
+Rewrite the NEW question as ONE complete English question for a safety-document search.
+- Use the conversation only to fill in what the new question leaves out (topic, person, plant, document, level).
+- If it already stands on its own (a new topic), keep it unchanged in meaning.
+- Always write English, also for Urdu input. Keep acronyms, names, numbers and codes as written.
+- Keep it short (20 words at most): take the topic from the conversation, never details copied from the Assistant's answers.
+- Do not answer. Output only the question, on one line.
+
+User: What is the reporting time for a Level 2 spill?
+Assistant: Within 15 minutes.
+New question: And Level 1?
+Output: What is the reporting time for a Level 1 spill?
+
+User: ہاٹ ورک کے لیے پرمٹ کب ضروری ہے؟
+Assistant: ویلڈنگ سے پہلے۔
+New question: اور فائر واچ؟
+Output: What are the fire watch requirements for hot work?
+
+User: Who is the HSE officer for Plant C?
+Assistant: Bilal Ahmed.
+New question: What is his extension?
+Output: What is the extension of Bilal Ahmed, HSE officer for Plant C?
+
+User: What PPE is needed for acids?
+Assistant: Neoprene gloves and goggles.
+New question: What is the oxygen range for confined space entry?
+Output: What is the oxygen range for confined space entry?

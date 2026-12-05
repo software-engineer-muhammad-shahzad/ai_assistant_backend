@@ -81,22 +81,21 @@ def check_set(rows: list[dict], folder: Path) -> int:
 
 # ------------------------------------------------------------------------------------------------------ the run
 
-def search_question(q: dict) -> str:
-    """The text the search receives. THE SAME AS THE APP TODAY (features/chat/answer.py::stream_answer): only the raw question.
-    The earlier turns of the chat (q["history"]) go to the chat model after the search, never into it, so a follow-up such as
-    "And for alkalis?" is searched as those words. When the app starts rewriting follow-ups before the search, this is the one
-    place to change (and the new baseline then shows the difference)."""
-    return q["question"]
+def prepare_search(q: dict):
+    """What the search receives: THE SAME CALL AS THE APP (features/chat/answer.py::stream_answer).
+    A question with `history` is a follow-up: the chat model rewrites it into a complete question first (an Urdu / mixed
+    one directly into English). A question without history is translated or left alone, exactly as before."""
+    from backend.features.chat import condense
+    return condense.prepare(q["question"], q.get("history") or [])
 
 
 def run_question(q: dict) -> dict:
-    from backend.features.chat import translate
     from backend.features.search.selection import select_chunks
 
     started = time.perf_counter()
-    text = search_question(q)
-    tr = translate.prepare(text)                      # English questions: no model call
-    selection = select_chunks(text, None, tr.english_query, scope=None, relaxed=False)
+    prepared = prepare_search(q)
+    tr = prepared.translation
+    selection = select_chunks(prepared.search_text, None, prepared.english_query, scope=None, relaxed=False)
     search_ms = round((time.perf_counter() - started) * 1000, 1)
 
     ranked = [r for r in selection.report if not r.get("extra")]      # the search ranking (the neighbour fetch is no search result)
@@ -110,8 +109,9 @@ def run_question(q: dict) -> dict:
             "text": " ".join(row["chunk_text"].split())[:150], "hit": score["hits"][rank - 1]})
     return {
         "id": q["id"], "question": q["question"], "lang": q["lang"], "category": q.get("category"),
-        "history": q.get("history"), "searched_as": text, "answerable": q["answerable"], "expected": q["expected"],
+        "history": q.get("history"), "searched_as": prepared.search_text, "answerable": q["answerable"], "expected": q["expected"],
         "score": score, "search_ms": search_ms,
+        "condense": {"used": prepared.condensed, "seconds": prepared.condense_seconds, "error": prepared.condense_error},
         "translation": {"language": tr.language, "english_query": tr.english_query, "seconds": tr.seconds, "error": tr.error},
         "answers_because": selection.answers_because, "best_vector": selection.best_vector, "top_keyword": selection.top_keyword,
         "selected": [{"doc": c["file_name"], "page": c["page_number"], "chunk_index": c["chunk_index"]} for c in selection.chunks],
@@ -203,11 +203,15 @@ def report_md(run: dict, cmp_text: str | None) -> str:
             "correctly nothing selected" if sc["not_found_ok"] else "WRONGLY selected chunks")
         out += ["", f"### {q['id']}. {q['question']}", ""]
         if q.get("history"):
-            out += ["Earlier turns of this chat (not used by the search today):"] + [f"> {t['role']}: {t['content']}" for t in q["history"]] + [""]
+            out += ["Earlier turns of this chat (the search question is rewritten from them):"] + [f"> {t['role']}: {t['content']}" for t in q["history"]] + [""]
         out += [f"category {q.get('category')}, lang {q['lang']}, answerable {q['answerable']}: **{status}**; {len(q['selected'])} chunk(s) would go to the model"
                 f" ({q['answers_because'] or 'rejected: below the minimum'}); best vector {q['best_vector']}, top keyword {q['top_keyword']}; search {ms(q['search_ms'])}"]
-        if q["translation"]["english_query"]:
+        if q.get("condense", {}).get("used"):
+            out.append(f"\nSearch question (rewritten from the chat, {q['condense']['seconds']} s): `{q['searched_as']}`")
+        elif q["translation"]["english_query"]:
             out.append(f"\nEnglish search query: `{q['translation']['english_query']}`")
+        if q.get("condense", {}).get("error"):
+            out.append(f"\nThe rewrite was NOT used ({q['condense']['error']}); the question was searched as typed.")
         if q["expected"]:
             out.append("\nExpected: " + "; ".join(f"{e['doc']} ({e['location']})" for e in q["expected"]))
         out += ["", "| # | doc | page | rrf | vector | keyword | decision | hit | text |", "|---|---|---|---|---|---|---|---|---|"]
@@ -260,6 +264,8 @@ def main(argv: list[str] | None = None) -> int:
         what = (f"hit rank {sc['first_hit_rank']}" if sc["first_hit_rank"] else "NO HIT") if q["answerable"] else (
             "not found (correct)" if sc["not_found_ok"] else "chunks selected (wrong)")
         print(f"  {q['id']:>3}  {what:<22} {r['search_ms']:>7.0f} ms  {q['question'][:55]}")
+        if r["condense"]["used"] or r["condense"]["error"]:
+            print(f"        rewritten: {r['searched_as']}" if r["condense"]["used"] else f"        rewrite failed: {r['condense']['error']}")
 
     now = datetime.now(ZoneInfo(config.settings.display_timezone))
     run = {

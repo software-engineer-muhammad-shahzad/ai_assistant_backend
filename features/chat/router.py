@@ -73,7 +73,8 @@ async def _events(request: ChatRequest, user: User, http: Request, session_id: i
     answer = ""                # the cleaned answer (tokens, replaced by final_answer when there is one)
     saved_sources: list[dict] = []
     saved_followups: list[str] = []
-    searched_as: str | None = None
+    searched_as: str | None = None   # the English meaning of an Urdu / mixed question (shown to the user, as before)
+    search_used: str | None = None   # the question the search received when it is not the typed one (saved, never shown)
     sources: list[dict] = []
     translation: dict = {}     # set for Urdu / mixed questions
     suggested = 0              # number of follow-up questions sent
@@ -91,6 +92,9 @@ async def _events(request: ChatRequest, user: User, http: Request, session_id: i
             if event is finished:
                 break
             kind = event.get("type")
+            if kind == "search_used":              # internal: saved with the answer, not sent to the browser
+                search_used = event.get("text")
+                continue
             if kind == "token":
                 answer += event.get("text", "")
             elif kind == "final_answer":
@@ -124,7 +128,7 @@ async def _events(request: ChatRequest, user: User, http: Request, session_id: i
         # cancelled request still writes the row.
         with anyio.CancelScope(shield=True):
             message_id = await anyio.to_thread.run_sync(lambda: _save(
-                session_id, request.message, asked_at, answer, searched_as, saved_sources, saved_followups, plan))
+                session_id, request.message, asked_at, answer, searched_as, saved_sources, saved_followups, plan, search_used))
             # The audit row only refers to the saved question (the text is in chat_messages, or in the archive).
             await anyio.to_thread.run_sync(lambda: audit(
                 http, user, "CHAT_QUESTION", "CHAT", None, outcome["success"],
@@ -138,13 +142,13 @@ async def _events(request: ChatRequest, user: User, http: Request, session_id: i
 
 
 def _save(session_id: int, question: str, asked_at, answer: str, searched_as: str | None,
-          sources: list[dict], followups: list[str], plan: source_selection.Plan) -> int | None:
+          sources: list[dict], followups: list[str], plan: source_selection.Plan, search_used: str | None = None) -> int | None:
     """Save the question and the answer. Returns the id of the saved question. A failure here is logged;
     the user has already seen the answer."""
     try:
         found = bool(sources) and not scopes.is_not_found(answer) and answer.strip() != NOT_FOUND
         return chat_history.save_turn(session_id, question, asked_at, answer, searched_as, sources, followups,
-                                      found, settings.chat_model, plan.saved())
+                                      found, settings.chat_model, plan.saved(), search_used)
     except Exception as exc:
         print(f"[chat] the chat could not be saved: {exc}", flush=True)
         return None

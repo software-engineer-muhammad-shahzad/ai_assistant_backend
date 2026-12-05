@@ -183,13 +183,16 @@ def test_history_must_be_well_formed():
     assert metrics.validate_set([dict(good, history="what about alkalis?")])
 
 
-def test_history_is_not_part_of_the_search_today():
-    """The app searches with the raw question only (answer.py): the evaluation must do exactly the same."""
+def test_the_evaluation_prepares_the_search_like_the_app(monkeypatch):
+    """The runner calls the same condense.prepare as the app, with the question's own history (none = the plain path)."""
     from backend.eval import retrieval
-    q = {"id": 1, "question": "And for alkalis?", "history": [{"role": "user", "content": "What PPE for acids?"},
-                                                              {"role": "assistant", "content": "Gloves and goggles."}]}
-    assert retrieval.search_question(q) == "And for alkalis?"
-    assert retrieval.search_question({"id": 2, "question": "plain"}) == "plain"
+    from backend.features.chat import condense
+    seen = []
+    monkeypatch.setattr(condense, "prepare", lambda question, history: seen.append((question, history)) or "prepared")
+    turns = [{"role": "user", "content": "What PPE for acids?"}, {"role": "assistant", "content": "Gloves and goggles."}]
+    assert retrieval.prepare_search({"id": 1, "question": "And for alkalis?", "history": turns}) == "prepared"
+    assert retrieval.prepare_search({"id": 2, "question": "plain"}) == "prepared"
+    assert seen == [("And for alkalis?", turns), ("plain", [])]
 
 
 def test_set_header_and_version(tmp_path):

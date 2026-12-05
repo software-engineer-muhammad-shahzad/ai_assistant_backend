@@ -179,6 +179,14 @@ def fake_embed(monkeypatch, request):
 
 
 @pytest.fixture(autouse=True)
+def no_condense_by_default(monkeypatch):
+    """The follow-up rewrite is one more chat-model call. The other tests queue exact replies for the answer, so it is off
+    there; tests/test_condense.py turns it on and replaces the model."""
+    from backend.core.config import settings
+    monkeypatch.setattr(settings, "condense_enabled", False)
+
+
+@pytest.fixture(autouse=True)
 def fake_llm(monkeypatch, request):
     """The chat model is replaced (unless the test is marked real_models). Queue replies with fake_llm.say(...)."""
     fake = FakeLLM()

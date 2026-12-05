@@ -82,8 +82,11 @@ def source_references(sources: list[dict]) -> list[dict]:
 
 def save_turn(session_id: int, question: str, asked_at: datetime, answer: str, search_query: str | None,
               sources: list[dict], followups: list[str], answer_found: bool, model: str,
-              search_in: dict | None = None) -> int:
+              search_in: dict | None = None, search_used: str | None = None) -> int:
     """Save the question and (if there is any text) the cleaned answer: no thinking text, no followups block.
+    `search_query` (the English meaning of an Urdu / mixed question) goes with the question and is shown to the user.
+    `search_used` (what the search really received, e.g. the rewritten follow-up) goes with the ANSWER and is never shown
+    to normal users; the review of a thumbs-down answer can read it.
     Returns the id of the saved question (the audit log refers to it)."""
     chats = storage().chats
     question_id = chats.add_message(session_id, "user", question, asked_at, search_query=search_query,
@@ -91,7 +94,7 @@ def save_turn(session_id: int, question: str, asked_at: datetime, answer: str, s
     if answer.strip():
         chats.add_message(session_id, "assistant", answer, utcnow(), used_sources=source_references(sources),
                           other_sources=[], followups=followups or None, answer_found=answer_found, model=model,
-                          search_in=search_in)
+                          search_in=search_in, search_query=search_used)
     return question_id
 
 

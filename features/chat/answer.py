@@ -9,6 +9,8 @@ sends each event to the browser as one line of JSON (newline-delimited JSON):
     {"type": "table",   "title": "...", "columns": [...], "rows": [...]}   (future: records database)
     {"type": "progress", "message": "Reading page 3 of 12..."}   (whole-document requests only)
     {"type": "query",   "english": "...", "language": "urdu", "translation_ms": 1234}   (only for Urdu / mixed questions)
+    {"type": "search_used", "text": "..."}   (internal: the question the search received, when it is not what the user typed;
+                                                the route saves it with the answer and does NOT send it to the browser)
     {"type": "sources", "sources": [{"file_name", "page", "similarity", "text"}, ...]}
     {"type": "token",   "text": "..."}        (many, the answer word by word)
     {"type": "final_answer", "text": "..."}    (only when the answer had suggestions written as normal text;
@@ -27,7 +29,7 @@ from collections.abc import Iterator
 
 from backend.core import llm
 from backend.core.config import settings
-from backend.features.chat import docqa, followups, records, sources as source_selection, translate
+from backend.features.chat import condense, docqa, followups, records, sources as source_selection, translate
 from backend.core.embeddings import EmbeddingError
 from backend.features.search.selection import Selection, select_chunks
 
@@ -288,17 +290,23 @@ def stream_answer(
         yield {"type": "done"}
         return
 
-    # 0. An Urdu / mixed question gets an English search query (retrieval only).
-    #    English questions: no change and no extra model call.
-    tr = translate.prepare(question)
+    # 0. What the search receives. A chat with earlier messages: a follow-up ("And for alkalis?") is rewritten into a complete
+    #    question first (features/chat/condense.py; Urdu / mixed -> English in the same call). Otherwise, as always: an Urdu /
+    #    mixed question gets an English search query (retrieval only) and an English question is not changed and costs no model call.
+    prepared = condense.prepare(question, history)
+    tr = prepared.translation
     if tr.english_query:
         yield {"type": "query", "english": tr.english_query, "language": tr.language,
                "translation_ms": round(tr.seconds * 1000)}
+    if prepared.search_used:
+        yield {"type": "search_used", "text": prepared.search_used}      # for the saved chat only; the route does not send it on
+    if prepared.condensed:
+        _log(f"[chat] follow-up rewritten for the search ({prepared.condense_seconds:.1f} s): {prepared.search_text}")
 
     # 1. Search and choose the chunks (needs Ollama for the embedding and PostgreSQL
     #    for the vectors). See backend/features/search/selection.py for the rules.
     try:
-        selection = select_chunks(question, owner_user, tr.english_query, scope=plan.filter,
+        selection = select_chunks(prepared.search_text, owner_user, prepared.english_query, scope=plan.filter,
                                   relaxed=plan.single_document)
     except EmbeddingError as exc:
         yield {"type": "error", "message": f"The AI service (Ollama) is not available: {exc}"}

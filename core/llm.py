@@ -19,6 +19,16 @@ import ollama
 from backend.core.config import settings
 
 ollama_client = ollama.Client(host=settings.ollama_host, timeout=settings.ollama_timeout_seconds)
+_short_clients: dict[float, ollama.Client] = {}      # clients with a shorter timeout, one per value
+
+
+def _client(timeout: float | None = None) -> ollama.Client:
+    """The normal client, or (for a short job such as rewriting a question) one with its own, shorter timeout."""
+    if timeout is None:
+        return ollama_client
+    if timeout not in _short_clients:
+        _short_clients[timeout] = ollama.Client(host=settings.ollama_host, timeout=timeout)
+    return _short_clients[timeout]
 
 _cannot_think: set[str] = set()      # models Ollama refused the think setting for (remembered)
 
@@ -62,8 +72,10 @@ def think_label() -> str:
     return value
 
 
-def _think_args(use_think: bool) -> dict:
+def _think_args(use_think: bool, no_think: bool = False) -> dict:
     value = think_value() if use_think else None
+    if value is not None and no_think:
+        value = "low" if family() == "gpt-oss" else False        # a gpt-oss model cannot switch thinking off
     return {} if value is None else {"think": value}
 
 
@@ -77,19 +89,23 @@ def _remember_no_think() -> None:
     print(f"[llm] '{settings.chat_model}' does not support thinking: continuing without it.", flush=True)
 
 
-def chat_text(messages: list[dict], options: dict) -> str:
-    """One complete reply (no streaming). Returns only the answer text, never the thinking."""
+def chat_text(messages: list[dict], options: dict, timeout: float | None = None, no_think: bool = False) -> str:
+    """One complete reply (no streaming). Returns only the answer text, never the thinking.
+
+    timeout   give up after this many seconds instead of OLLAMA_TIMEOUT_SECONDS (short jobs)
+    no_think  thinking off whatever QWEN_THINK says (the lowest level for a gpt-oss model)"""
     use_think = think_value() is not None
+    client = _client(timeout)
     try:
-        response = ollama_client.chat(
+        response = client.chat(
             model=settings.chat_model, messages=messages, stream=False, options=options,
-            **_think_args(use_think),
+            **_think_args(use_think, no_think),
         )
     except ollama.ResponseError as exc:
         if not (use_think and _refused_think(exc)):
             raise
         _remember_no_think()
-        response = ollama_client.chat(
+        response = client.chat(
             model=settings.chat_model, messages=messages, stream=False, options=options,
         )
     return response["message"]["content"] or ""
