@@ -11,6 +11,9 @@ import unicodedata
 
 LANGS = ("en", "ur", "mixed")
 RANK_CUTOFFS = (1, 3, 5)
+CATEGORIES = ("fact", "multi_doc", "scanned", "followup", "unanswerable", "unanswerable_tricky")
+UNANSWERABLE_CATEGORIES = ("unanswerable", "unanswerable_tricky")
+NO_VERSION = "unversioned"          # a set (or a baseline) from before set versions existed
 
 
 def normalize(text: str) -> str:
@@ -44,7 +47,7 @@ def score_question(question: dict, ranked: list[dict], selected: list[dict]) -> 
     found5 = {i for c in ranked[:5] for i in hit_items(c, expected)}
     found_sent = {i for c in selected for i in hit_items(c, expected)}
     return {
-        "id": question["id"], "lang": question["lang"], "answerable": answerable,
+        "id": question["id"], "lang": question["lang"], "category": question.get("category"), "answerable": answerable,
         "hits": hits, "first_hit_rank": first if answerable else None,
         "recall5": (len(found5) / len(expected)) if (answerable and expected) else None,
         "selected_count": len(selected),
@@ -85,6 +88,39 @@ def summarize_by_lang(scores: list[dict], search_ms: dict[str, float]) -> dict:
     return result
 
 
+def summarize_by_category(scores: list[dict], search_ms: dict[str, float]) -> dict:
+    """{category: metrics} for the categories that have questions (in the fixed order of CATEGORIES)."""
+    result = {}
+    for category in CATEGORIES:
+        part = [s for s in scores if s.get("category") == category]
+        if part:
+            result[category] = summarize(part, [search_ms[s["id"]] for s in part])
+    return result
+
+
+def split_set(rows: list[dict]) -> tuple[dict, list[dict]]:
+    """A set file may start with one header line {"_meta": {"set_version": "dev-v2"}}.
+    Returns (the header's content, the questions)."""
+    meta = {}
+    questions = []
+    for row in rows:
+        if "_meta" in row:
+            meta.update(row["_meta"])
+        else:
+            questions.append(row)
+    return meta, questions
+
+
+def not_comparable(old_version: str | None, new_version: str | None) -> str | None:
+    """None when two runs may be compared; otherwise the message to show. Baselines of different set
+    versions measure different questions, so their numbers say nothing about each other."""
+    old, new = old_version or NO_VERSION, new_version or NO_VERSION
+    if old == new:
+        return None
+    return (f"These runs use different question sets: the baseline was run on set '{old}', this run uses set '{new}'. "
+            "Their numbers cannot be compared. Run the old set again, or save a new baseline for this set.")
+
+
 def question_verdict(score: dict) -> tuple:
     """A comparable quality of one question (bigger is better), for 'improved / worse / same'."""
     if score["answerable"]:
@@ -119,6 +155,20 @@ def validate_set(rows: list[dict]) -> list[str]:
             problems.append(f"{where}: an answerable question needs at least one expected item")
         if q.get("answerable") is False and expected:
             problems.append(f"{where}: an unanswerable question must have an empty expected list")
+        category = q.get("category")
+        if category is not None:
+            if category not in CATEGORIES:
+                problems.append(f"{where}: category must be one of {', '.join(CATEGORIES)}")
+            elif (category in UNANSWERABLE_CATEGORIES) != (q.get("answerable") is False):
+                problems.append(f"{where}: category '{category}' does not fit answerable={q.get('answerable')}")
+            elif category == "followup" and not q.get("history"):
+                problems.append(f"{where}: a followup question needs a 'history'")
+        history = q.get("history")
+        if history is not None:
+            if not isinstance(history, list) or not history or not all(
+                    isinstance(t, dict) and t.get("role") in ("user", "assistant") and str(t.get("content", "")).strip()
+                    for t in history):
+                problems.append(f"{where}: history must be a list of {{\"role\": \"user\"|\"assistant\", \"content\": \"...\"}}")
         for item in expected:
             if not item.get("doc") or not item.get("must_contain") or len(item["must_contain"]) > 3:
                 problems.append(f"{where}: every expected item needs 'doc' and 1-3 'must_contain' phrases")

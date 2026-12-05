@@ -31,7 +31,8 @@ SETTING_NAMES = ("embed_model", "chat_model", "qwen_think", "think_level", "sear
                  "chunk_overlap", "embed_batch_size", "ocr_langs")
 
 
-def load_set(path: Path) -> list[dict]:
+def load_set(path: Path) -> tuple[dict, list[dict]]:
+    """(the header of the file, the questions). The header is an optional first line {"_meta": {"set_version": "..."}}."""
     rows = []
     for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         if line.strip() and not line.lstrip().startswith("#"):
@@ -39,10 +40,11 @@ def load_set(path: Path) -> list[dict]:
                 rows.append(json.loads(line))
             except json.JSONDecodeError as exc:
                 raise SystemExit(f"{path}, line {n}: not valid JSON ({exc})")
+    meta, rows = metrics.split_set(rows)
     problems = metrics.validate_set(rows)
     if problems:
         raise SystemExit("The question set has problems:\n  " + "\n  ".join(problems))
-    return rows
+    return meta, rows
 
 
 def git_state() -> dict:
@@ -79,13 +81,22 @@ def check_set(rows: list[dict], folder: Path) -> int:
 
 # ------------------------------------------------------------------------------------------------------ the run
 
+def search_question(q: dict) -> str:
+    """The text the search receives. THE SAME AS THE APP TODAY (features/chat/answer.py::stream_answer): only the raw question.
+    The earlier turns of the chat (q["history"]) go to the chat model after the search, never into it, so a follow-up such as
+    "And for alkalis?" is searched as those words. When the app starts rewriting follow-ups before the search, this is the one
+    place to change (and the new baseline then shows the difference)."""
+    return q["question"]
+
+
 def run_question(q: dict) -> dict:
     from backend.features.chat import translate
     from backend.features.search.selection import select_chunks
 
     started = time.perf_counter()
-    tr = translate.prepare(q["question"])             # English questions: no model call
-    selection = select_chunks(q["question"], None, tr.english_query, scope=None, relaxed=False)
+    text = search_question(q)
+    tr = translate.prepare(text)                      # English questions: no model call
+    selection = select_chunks(text, None, tr.english_query, scope=None, relaxed=False)
     search_ms = round((time.perf_counter() - started) * 1000, 1)
 
     ranked = [r for r in selection.report if not r.get("extra")]      # the search ranking (the neighbour fetch is no search result)
@@ -98,7 +109,8 @@ def run_question(q: dict) -> dict:
             "decision": row.get("decision"), "reason": row.get("reason"),
             "text": " ".join(row["chunk_text"].split())[:150], "hit": score["hits"][rank - 1]})
     return {
-        "id": q["id"], "question": q["question"], "lang": q["lang"], "answerable": q["answerable"], "expected": q["expected"],
+        "id": q["id"], "question": q["question"], "lang": q["lang"], "category": q.get("category"),
+        "history": q.get("history"), "searched_as": text, "answerable": q["answerable"], "expected": q["expected"],
         "score": score, "search_ms": search_ms,
         "translation": {"language": tr.language, "english_query": tr.english_query, "seconds": tr.seconds, "error": tr.error},
         "answers_because": selection.answers_because, "best_vector": selection.best_vector, "top_keyword": selection.top_keyword,
@@ -123,13 +135,20 @@ ROWS = (("hit@1", "hit@1", pct), ("hit@3", "hit@3", pct), ("hit@5", "hit@5", pct
         ("avg_search_ms", "avg search time", ms), ("max_search_ms", "max search time", ms))
 
 
-def scorecard(summary: dict) -> str:
-    langs = [k for k in ("all", "en", "ur", "mixed") if k in summary]
-    lines = ["metric".ljust(24) + "".join(k.rjust(9) for k in langs)]
-    lines.append("questions (answerable)".ljust(24) + "".join(f"{summary[k]['questions']}({summary[k]['answerable']})".rjust(9) for k in langs))
+def scorecard(summary: dict, columns: tuple = ("all", "en", "ur", "mixed"), width: int = 9) -> str:
+    """One table: a column per language (or per category)."""
+    cols = [k for k in columns if k in summary]
+    lines = ["metric".ljust(24) + "".join(k.rjust(width) for k in cols)]
+    lines.append("questions (answerable)".ljust(24) + "".join(f"{summary[k]['questions']}({summary[k]['answerable']})".rjust(width) for k in cols))
     for key, label, fmt in ROWS:
-        lines.append(label.ljust(24) + "".join(fmt(summary[k][key]).strip().rjust(9) for k in langs))
+        lines.append(label.ljust(24) + "".join(fmt(summary[k][key]).strip().rjust(width) for k in cols))
     return "\n".join(lines)
+
+
+def category_scorecards(by_category: dict) -> str:
+    """The categories, in two tables so that the lines stay short enough for a terminal."""
+    names = list(by_category)
+    return "\n\n".join(scorecard(by_category, tuple(names[i:i + 3]), 21) for i in range(0, len(names), 3))
 
 
 def compare_text(old: dict, new: dict, old_name: str) -> str:
@@ -164,9 +183,10 @@ def compare_text(old: dict, new: dict, old_name: str) -> str:
 def report_md(run: dict, cmp_text: str | None) -> str:
     s, r = run["settings"], run["run"]
     out = [f"# Retrieval evaluation  {r['timestamp']}", "",
-           f"* question set: `{r['set']}` (sha256 {r['set_sha256'][:12]}), {len(run['questions'])} questions",
+           f"* question set: `{r['set']}` version **{r['set_version']}** (sha256 {r['set_sha256'][:12]}), {len(run['questions'])} questions",
            f"* git commit: {r['git']['commit']}{' (uncommitted changes present)' if r['git']['dirty'] else ''}",
-           f"* evaluation database: {r['database']} (never the chatbot database)", "", "## Scorecard", "", "```", scorecard(run["metrics"]), "```", ""]
+           f"* evaluation database: {r['database']} (never the chatbot database)", "", "## Scorecard (per language)", "", "```", scorecard(run["metrics"]), "```", "",
+           "## Scorecard (per category)", "", "```", category_scorecards(run["metrics_by_category"]), "```", ""]
     out += ["## Settings of this run", "", "| setting | value |", "|---|---|"] + [f"| {k} | {v} |" for k, v in s.items()]
     tr = [q for q in run["questions"] if q["translation"]["english_query"]]
     out += ["", f"Chat model used for Urdu/mixed query translation: **{s['chat_model']}** "
@@ -181,8 +201,10 @@ def report_md(run: dict, cmp_text: str | None) -> str:
         sc = q["score"]
         status = ("hit at rank %s" % sc["first_hit_rank"] if sc["first_hit_rank"] else "NO HIT in the candidates") if q["answerable"] else (
             "correctly nothing selected" if sc["not_found_ok"] else "WRONGLY selected chunks")
-        out += ["", f"### {q['id']}. {q['question']}", "",
-                f"lang {q['lang']}, answerable {q['answerable']}: **{status}**; {len(q['selected'])} chunk(s) would go to the model"
+        out += ["", f"### {q['id']}. {q['question']}", ""]
+        if q.get("history"):
+            out += ["Earlier turns of this chat (not used by the search today):"] + [f"> {t['role']}: {t['content']}" for t in q["history"]] + [""]
+        out += [f"category {q.get('category')}, lang {q['lang']}, answerable {q['answerable']}: **{status}**; {len(q['selected'])} chunk(s) would go to the model"
                 f" ({q['answers_because'] or 'rejected: below the minimum'}); best vector {q['best_vector']}, top keyword {q['top_keyword']}; search {ms(q['search_ms'])}"]
         if q["translation"]["english_query"]:
             out.append(f"\nEnglish search query: `{q['translation']['english_query']}`")
@@ -207,7 +229,8 @@ def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):       # Urdu questions on a Windows console
         stream.reconfigure(encoding="utf-8", errors="replace")
 
-    rows = load_set(args.set)
+    meta, rows = load_set(args.set)
+    set_version = meta.get("set_version") or metrics.NO_VERSION
     if args.check_set:
         return check_set(rows, args.corpus)
     old = None
@@ -216,6 +239,9 @@ def main(argv: list[str] | None = None) -> int:
         if not path.is_file():
             raise SystemExit(f"No baseline '{args.compare}' in {config.BASELINE_DIR}")
         old = json.loads(path.read_text(encoding="utf-8"))
+        problem = metrics.not_comparable(old["run"].get("set_version"), set_version)
+        if problem:
+            raise SystemExit(f"Cannot compare with '{args.compare}'. {problem}")
     if args.save_baseline and (config.BASELINE_DIR / f"{args.save_baseline}.json").exists():
         raise SystemExit(f"Baseline '{args.save_baseline}' already exists; choose another name (baselines are never overwritten).")
 
@@ -237,11 +263,12 @@ def main(argv: list[str] | None = None) -> int:
 
     now = datetime.now(ZoneInfo(config.settings.display_timezone))
     run = {
-        "run": {"timestamp": now.strftime("%Y-%m-%d %H:%M"), "git": git_state(), "set": str(args.set),
+        "run": {"timestamp": now.strftime("%Y-%m-%d %H:%M"), "git": git_state(), "set": str(args.set), "set_version": set_version,
                 "set_sha256": hashlib.sha256(args.set.read_bytes()).hexdigest(), "database": config.EVAL_DATABASE},
         "settings": {k: getattr(config.settings, k) for k in SETTING_NAMES},
         "corpus": {k: info[k] for k in ("skipped", "seconds", "fingerprint", "checksums")},
         "metrics": metrics.summarize_by_lang([r["score"] for r in results], {r["id"]: r["search_ms"] for r in results}),
+        "metrics_by_category": metrics.summarize_by_category([r["score"] for r in results], {r["id"]: r["search_ms"] for r in results}),
         "questions": results,
     }
     cmp_text = compare_text(old, run, args.compare) if old else None
@@ -256,7 +283,8 @@ def main(argv: list[str] | None = None) -> int:
         (config.BASELINE_DIR / f"{args.save_baseline}.json").write_text(json.dumps(run, indent=2, ensure_ascii=False), encoding="utf-8")
         print(f"baseline saved: {config.BASELINE_DIR / (args.save_baseline + '.json')}")
 
-    print("\n" + scorecard(run["metrics"]))
+    print("\nper language\n" + scorecard(run["metrics"]))
+    print("\nper category\n" + category_scorecards(run["metrics_by_category"]))
     if cmp_text:
         print("\n" + cmp_text)
     print(f"\nresults: {folder}")

@@ -141,3 +141,73 @@ def test_the_guard_only_lets_the_evaluation_database_through():
     assert ok("postgres", "postgres", "safety_eval", "postgres", True)
     assert not ok("postgres", "safety_app", "safety_eval", "postgres", True)         # and only as the administrator
     assert not ok("safety_ai", "postgres", "safety_eval", "postgres", True)
+
+
+# ------------------------------------------------------------------------- categories, history, set versions (E1b)
+
+def test_per_category():
+    scores = [dict(scored(1), id=1, category="fact"), dict(scored(None), id=2, category="followup"),
+              dict(scored(2), id=3, category="followup"),
+              dict(scored(None, answerable=False, selected=0), id=4, category="unanswerable_tricky")]
+    by = metrics.summarize_by_category(scores, {1: 10.0, 2: 20.0, 3: 30.0, 4: 40.0})
+    assert list(by) == ["fact", "followup", "unanswerable_tricky"]                  # fixed order, empty categories left out
+    assert by["fact"]["hit@1"] == 1.0
+    assert by["followup"]["hit@1"] == 0.0 and by["followup"]["hit@3"] == 0.5 and by["followup"]["questions"] == 2
+    assert by["unanswerable_tricky"]["not_found_accuracy"] == 1.0 and by["unanswerable_tricky"]["hit@1"] is None
+
+
+def test_the_score_carries_the_category():
+    q = dict(question(), category="scanned")
+    assert metrics.score_question(q, [chunk("x")], [])["category"] == "scanned"
+    assert metrics.score_question(question(), [chunk("x")], [])["category"] is None          # old sets have none
+
+
+def test_category_rules_in_the_set():
+    good = {"id": 1, "question": "q", "lang": "en", "answerable": True, "expected": [ITEM], "category": "fact"}
+    turns = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]
+    assert metrics.validate_set([good]) == []
+    assert metrics.validate_set([dict(good, category="nonsense")])
+    assert metrics.validate_set([dict(good, category="unanswerable")])                 # answerable, but an unanswerable category
+    assert metrics.validate_set([dict(good, answerable=False, expected=[], category="fact")])
+    assert metrics.validate_set([dict(good, answerable=False, expected=[], category="unanswerable_tricky")]) == []
+    assert metrics.validate_set([dict(good, category="followup")])                     # a follow-up needs its history
+    assert metrics.validate_set([dict(good, category="followup", history=turns)]) == []
+
+
+def test_history_must_be_well_formed():
+    good = {"id": 1, "question": "q", "lang": "en", "answerable": True, "expected": [ITEM]}
+    assert metrics.validate_set([dict(good, history=[{"role": "user", "content": "a"}])]) == []
+    assert metrics.validate_set([dict(good, history=[])])
+    assert metrics.validate_set([dict(good, history=[{"role": "system", "content": "a"}])])
+    assert metrics.validate_set([dict(good, history=[{"role": "user", "content": "  "}])])
+    assert metrics.validate_set([dict(good, history="what about alkalis?")])
+
+
+def test_history_is_not_part_of_the_search_today():
+    """The app searches with the raw question only (answer.py): the evaluation must do exactly the same."""
+    from backend.eval import retrieval
+    q = {"id": 1, "question": "And for alkalis?", "history": [{"role": "user", "content": "What PPE for acids?"},
+                                                              {"role": "assistant", "content": "Gloves and goggles."}]}
+    assert retrieval.search_question(q) == "And for alkalis?"
+    assert retrieval.search_question({"id": 2, "question": "plain"}) == "plain"
+
+
+def test_set_header_and_version(tmp_path):
+    from backend.eval import retrieval
+    lines = ['{"_meta": {"set_version": "dev-v2"}}',
+             '{"id": 1, "question": "q", "lang": "en", "answerable": false, "expected": []}']
+    path = tmp_path / "set.jsonl"
+    path.write_text("\n".join(lines), encoding="utf-8")
+    meta, rows = retrieval.load_set(path)
+    assert meta == {"set_version": "dev-v2"} and [r["id"] for r in rows] == [1]
+    path.write_text(lines[1], encoding="utf-8")                                          # an old file has no header
+    meta, rows = retrieval.load_set(path)
+    assert meta == {} and len(rows) == 1
+
+
+def test_runs_of_different_set_versions_are_not_compared():
+    assert metrics.not_comparable("dev-v2", "dev-v2") is None
+    message = metrics.not_comparable("dev-v1", "dev-v2")
+    assert "dev-v1" in message and "dev-v2" in message and "cannot be compared" in message
+    assert metrics.not_comparable(None, None) is None                                    # two unversioned runs
+    assert metrics.not_comparable(None, "dev-v2")                                        # an old baseline vs a versioned set
