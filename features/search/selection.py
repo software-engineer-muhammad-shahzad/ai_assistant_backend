@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 
 from backend.core.config import settings
 from backend.core.embeddings import embed_query
+from backend.features.search import rerank
 from backend.features.search.search import get_chunk, search_by_mode
 
 logger = logging.getLogger("rag.selection")
@@ -52,6 +53,9 @@ class Selection:
     cutoff: float | None = None                        # lowest vector similarity that is kept
     fetched: int = 0                                   # candidates found by the search
     timings: dict = field(default_factory=dict)        # milliseconds per stage
+    reranked: bool = False                             # True: the reranker ordered and chose the chunks
+    best_rerank: float | None = None                   # best reranker score (0 to 1) among the candidates
+    rerank_note: str | None = None                     # why the reranker was not used (fell back to the normal ranking)
 
 
 def _key(chunk: dict) -> tuple[int, int]:
@@ -92,6 +96,150 @@ def select_chunks(
     question: str, owner_user: str | None = None, english_query: str | None = None,
     scope: dict | None = None, relaxed: bool = False,
 ) -> Selection:
+    """The chunks for the chat model. With RERANK_ENABLED the reranker chooses them (see _select_reranked); if it cannot
+    be used (model missing, an error) the normal rules below run instead, a warning is logged and /api/health shows it.
+    One attached document (`relaxed`) never uses the reranker."""
+    note = None
+    if settings.rerank_enabled and not relaxed:
+        try:
+            return _select_reranked(question, owner_user, english_query, scope)
+        except rerank.RerankError as exc:
+            note = str(exc)
+            rerank.mark_failed(note)
+            logger.warning("reranker not used, normal ranking instead: %s", note)
+            print(f"[search] WARNING: reranker failed ({note}); using the normal ranking for this question", flush=True)
+    result = _select_classic(question, owner_user, english_query, scope, relaxed)
+    result.rerank_note = note
+    return result
+
+
+def _fetch(question: str, owner_user: str | None, english_query: str | None, scope: dict | None, top_k: int,
+           timings: dict) -> tuple[list[dict], list[float]]:
+    """The merged candidates of the search(es) (original question, plus the English query) and the vector used for the neighbour."""
+    mode = settings.search_mode
+    t = time.perf_counter()
+    query_vector = embed_query(question)  # embedded once, used by every step
+    timings["embed"] = _ms(t)
+    candidates = search_by_mode(question, top_k, mode, owner_user, query_vector, timings, scope)
+    if english_query:
+        t = time.perf_counter()
+        english_vector = embed_query(english_query)
+        timings["embed"] += _ms(t)
+        try:
+            second = search_by_mode(english_query, top_k, mode, owner_user, english_vector, {}, scope)
+        except Exception as exc:   # the original question's results are still usable
+            logger.error("Search with the English query failed: %s", exc)
+            second = []
+        t = time.perf_counter()
+        candidates = fuse([candidates, second])
+        timings["fuse"] = _ms(t)
+        query_vector = english_vector   # used for the neighbour chunk's similarity below
+    return candidates, query_vector
+
+
+def _neighbour_of(anchor: dict, kept: list[dict], rows: list[dict], query_vector, timings: dict) -> dict | None:
+    """Rule 4: the chunk right after the best kept one (same document, chunk_index + 1). Appended to `rows` when fetched."""
+    neighbour_key = (anchor["doc_id"], anchor["chunk_index"] + 1)
+    if any(_key(row) == neighbour_key for row in kept):
+        return None
+    neighbour = next((row for row in rows if _key(row) == neighbour_key), None)
+    if neighbour is None:  # not among the candidates: fetch it from the database
+        t = time.perf_counter()
+        try:
+            fetched = get_chunk(*neighbour_key, query_vector)
+        except Exception as exc:  # the answer is still possible without the neighbour
+            logger.error("Could not fetch the neighbour chunk: %s", exc)
+            fetched = None
+        timings["neighbour"] = _ms(t)
+        if fetched is not None:
+            neighbour = {
+                "chunk_id": fetched["chunk_id"], "doc_id": fetched["doc_id"],
+                "file_name": fetched["file_name"], "page_number": fetched["page_number"],
+                "chunk_index": fetched["chunk_index"], "chunk_text": fetched["chunk_text"],
+                "vector_similarity": fetched["similarity"], "vector_rank": None,
+                "keyword_score": None, "keyword_rank": None, "rrf_score": 0.0,
+                "decision": "", "reason": "", "extra": True,  # extra = not a search result
+            }
+            rows.append(neighbour)
+    if neighbour is not None:
+        neighbour["decision"], neighbour["reason"] = NEIGHBOUR, "next chunk after the best result"
+    return neighbour
+
+
+def _final(result: Selection, kept: list[dict], rows: list[dict], query_vector, timings: dict) -> None:
+    """Rules 4 and 5: add the neighbour of the best kept chunk, cut to MAX_CHUNKS, reading order."""
+    anchor = kept[0]
+    neighbour = _neighbour_of(anchor, kept, rows, query_vector, timings)
+    ordered = [anchor] + ([neighbour] if neighbour is not None else []) + kept[1:]
+    chosen = ordered[: max(1, settings.max_chunks)]
+    for row in ordered[len(chosen):]:
+        row["decision"], row["reason"] = DROPPED, "over MAX_CHUNKS"
+    chosen.sort(key=_key)
+    result.chunks = [
+        {**{k: v for k, v in row.items() if k not in ("decision", "reason", "extra")},
+         "similarity": row["vector_similarity"]}
+        for row in chosen
+    ]
+
+
+def _select_reranked(question: str, owner_user: str | None, english_query: str | None, scope: dict | None) -> Selection:
+    """The search returns RERANK_CANDIDATES candidates; the reranker scores each against the question (the English query when
+    there is one); the best RERANK_TOP_K are kept (at most RERANK_MAX_PER_DOC from one document when that is set); the neighbour
+    rule and MAX_CHUNKS apply as before. A best score below RERANK_MIN_SCORE means nothing is sent ("not found")."""
+    started = time.perf_counter()
+    question = question.strip()
+    timings: dict = {}
+    pool = max(settings.search_top_k, settings.rerank_candidates)
+    candidates, query_vector = _fetch(question, owner_user, english_query, scope, pool, timings)
+    rows = [dict(c, decision="", reason="") for c in candidates[: settings.rerank_candidates]]
+    result = Selection(mode=settings.search_mode, report=rows, fetched=len(rows), timings=timings,
+                       english_query=english_query, reranked=True)
+
+    def finish() -> Selection:
+        timings["total"] = _ms(started)
+        return result
+
+    if not rows:
+        return finish()
+    vectors = [r["vector_similarity"] for r in rows if r["vector_similarity"] is not None]
+    keywords = [r["keyword_score"] for r in rows if r["keyword_score"] is not None]
+    result.best_vector = max(vectors) if vectors else None
+    result.top_keyword = max(keywords) if keywords else None
+
+    t = time.perf_counter()
+    scored = rerank.scores(english_query or question, [r["chunk_text"] for r in rows])
+    timings["rerank"] = _ms(t)
+    for row, score in zip(rows, scored):
+        row["rerank_score"] = round(score, 4)
+    rows.sort(key=lambda r: (-r["rerank_score"], -(r["vector_similarity"] or 0.0), r["chunk_id"]))   # the report shows the new order
+    result.best_rerank = rows[0]["rerank_score"]
+
+    if result.best_rerank < settings.rerank_min_score:
+        for row in rows:
+            row["decision"], row["reason"] = DROPPED, "below RERANK_MIN_SCORE"
+        return finish()
+    result.answers_because = "rerank"
+
+    kept: list[dict] = []
+    per_doc: dict[int, int] = {}
+    for row in rows:
+        limit = settings.rerank_max_per_doc
+        if len(kept) >= settings.rerank_top_k:
+            row["decision"], row["reason"] = DROPPED, "below RERANK_TOP_K"
+        elif limit and per_doc.get(row["doc_id"], 0) >= limit:
+            row["decision"], row["reason"] = DROPPED, f"more than {limit} from this document"
+        else:
+            row["decision"], row["reason"] = KEPT, "reranker top %d" % settings.rerank_top_k
+            per_doc[row["doc_id"]] = per_doc.get(row["doc_id"], 0) + 1
+            kept.append(row)
+    _final(result, kept, rows, query_vector, timings)
+    return finish()
+
+
+def _select_classic(
+    question: str, owner_user: str | None = None, english_query: str | None = None,
+    scope: dict | None = None, relaxed: bool = False,
+) -> Selection:
     """Run the search and apply the selection rules.
 
     `scope` is the allowed-document filter of the chat's "Search in" selection (see storage ChunkSearch). `relaxed`
@@ -106,28 +254,8 @@ def select_chunks(
     mode = settings.search_mode
     timings: dict = {}
 
-    t = time.perf_counter()
-    query_vector = embed_query(question)  # embedded once, used by every step
-    timings["embed"] = _ms(t)
-
     # 1. Fetch candidates.
-    candidates = search_by_mode(
-        question, settings.search_top_k, mode, owner_user, query_vector, timings, scope
-    )
-    if english_query:
-        t = time.perf_counter()
-        english_vector = embed_query(english_query)
-        timings["embed"] += _ms(t)
-        try:
-            second = search_by_mode(english_query, settings.search_top_k, mode, owner_user,
-                                    english_vector, {}, scope)
-        except Exception as exc:   # the original question's results are still usable
-            logger.error("Search with the English query failed: %s", exc)
-            second = []
-        t = time.perf_counter()
-        candidates = fuse([candidates, second])
-        timings["fuse"] = _ms(t)
-        query_vector = english_vector   # used for the neighbour chunk's similarity below
+    candidates, query_vector = _fetch(question, owner_user, english_query, scope, settings.search_top_k, timings)
     rows = [dict(c, decision="", reason="") for c in candidates]
     result = Selection(mode=mode, report=rows, fetched=len(rows), timings=timings,
                        english_query=english_query)
@@ -197,45 +325,6 @@ def select_chunks(
     if not kept:
         return finish()
 
-    # 4. Neighbour rule: the chunk after the best kept one.
-    anchor = kept[0]
-    neighbour_key = (anchor["doc_id"], anchor["chunk_index"] + 1)
-    neighbour = None
-    if not any(_key(row) == neighbour_key for row in kept):
-        neighbour = next((row for row in rows if _key(row) == neighbour_key), None)
-        if neighbour is None:  # not among the candidates: fetch it from the database
-            t = time.perf_counter()
-            try:
-                fetched = get_chunk(*neighbour_key, query_vector)
-            except Exception as exc:  # the answer is still possible without the neighbour
-                logger.error("Could not fetch the neighbour chunk: %s", exc)
-                fetched = None
-            timings["neighbour"] = _ms(t)
-            if fetched is not None:
-                neighbour = {
-                    "chunk_id": fetched["chunk_id"], "doc_id": fetched["doc_id"],
-                    "file_name": fetched["file_name"], "page_number": fetched["page_number"],
-                    "chunk_index": fetched["chunk_index"], "chunk_text": fetched["chunk_text"],
-                    "vector_similarity": fetched["similarity"], "vector_rank": None,
-                    "keyword_score": None, "keyword_rank": None, "rrf_score": 0.0,
-                    "decision": "", "reason": "", "extra": True,  # extra = not a search result
-                }
-                rows.append(neighbour)
-        if neighbour is not None:
-            neighbour["decision"], neighbour["reason"] = NEIGHBOUR, "next chunk after the best result"
-
-    # 5. Cut to MAX_CHUNKS. The best chunk and its neighbour have priority;
-    #    the others are ordered by rrf score.
-    ordered = [anchor] + ([neighbour] if neighbour is not None else []) + kept[1:]
-    chosen = ordered[: max(1, settings.max_chunks)]
-    for row in ordered[len(chosen):]:
-        row["decision"], row["reason"] = DROPPED, "over MAX_CHUNKS"
-
-    # Reading order: by document, then by position inside the document.
-    chosen.sort(key=_key)
-    result.chunks = [
-        {**{k: v for k, v in row.items() if k not in ("decision", "reason", "extra")},
-         "similarity": row["vector_similarity"]}
-        for row in chosen
-    ]
+    # 4. + 5. The neighbour of the best kept chunk, cut to MAX_CHUNKS, reading order.
+    _final(result, kept, rows, query_vector, timings)
     return finish()

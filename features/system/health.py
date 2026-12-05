@@ -7,6 +7,7 @@ from backend.core.config import settings
 from backend.core import llm
 from backend.core.llm import ollama_client
 from backend.features.auth.deps import require_admin
+from backend.features.search import rerank
 from backend.features.users.models import User
 from backend.storage import storage
 
@@ -15,7 +16,12 @@ router = APIRouter(tags=["health"])
 
 @router.get("/health")
 def health() -> dict[str, str]:
-    return {"status": "ok"}
+    """Open to everyone, so only a word: the reranker is listed only when it is switched on (RERANK_ENABLED)."""
+    body = {"status": "ok"}
+    reranker = rerank.status()
+    if reranker is not None:
+        body["reranker"] = reranker          # "ok", or "unavailable: why" (the search then uses the normal ranking)
+    return body
 
 
 @router.get("/health/db")

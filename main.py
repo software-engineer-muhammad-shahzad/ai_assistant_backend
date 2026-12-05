@@ -21,6 +21,7 @@ from backend.features.documents.ingestion.worker import requeue_unfinished, star
 from backend.features.documents.my_router import router as my_documents_router
 from backend.features.documents.router import router as documents_router
 from backend.features.permissions.router import router as permissions_router
+from backend.features.search import rerank
 from backend.features.search.router import router as search_router
 from backend.features.speech.router import router as speech_router
 from backend.features.system.health import router as health_router
@@ -44,6 +45,7 @@ def check_models() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    await asyncio.to_thread(rerank.warm_up)  # loads the reranker when RERANK_ENABLED; a failure is only a warning
     await asyncio.to_thread(check_models)  # a missing model is reported clearly; the server still starts
     start_worker()  # one background worker that indexes uploaded files in order
     start_maintenance()  # daily: permission expiry log, audit retention, expired uploads

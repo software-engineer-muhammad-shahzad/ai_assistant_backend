@@ -54,6 +54,20 @@ class Settings:
     # (used for the vector search AND for the keyword search)
     search_top_k: int = int(os.getenv("SEARCH_TOP_K", "20"))
 
+    # Reranker (bge-reranker-v2-m3, run locally with ONNX Runtime from a model folder; nothing is downloaded at run time).
+    # Off = exactly the search described above. On = the search returns RERANK_CANDIDATES candidates, the reranker scores each
+    # one against the question, the best RERANK_TOP_K are kept, and a best score below RERANK_MIN_SCORE means "not found".
+    rerank_enabled: bool = os.getenv("RERANK_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+    rerank_model_path: str = os.getenv("RERANK_MODEL_PATH", "").strip()          # the folder with tokenizer.json and onnx/
+    rerank_model_file: str = os.getenv("RERANK_MODEL_FILE", "onnx/model_int8.onnx").strip()
+    rerank_device: str = os.getenv("RERANK_DEVICE", "auto").strip().lower()      # auto | cpu | cuda
+    rerank_candidates: int = int(os.getenv("RERANK_CANDIDATES") or "30")
+    rerank_top_k: int = int(os.getenv("RERANK_TOP_K") or "5")
+    rerank_min_score: float = float(os.getenv("RERANK_MIN_SCORE") or "0")         # 0 to 1 (the reranker's relevance probability)
+    rerank_max_per_doc: int = int(os.getenv("RERANK_MAX_PER_DOC") or "0")         # 0 = no limit per document
+    rerank_max_tokens: int = int(os.getenv("RERANK_MAX_TOKENS") or "512")         # question + chunk, longer text is cut for scoring only
+    rerank_batch_size: int = int(os.getenv("RERANK_BATCH_SIZE") or "8")
+
     # Language of the answer to an Urdu / mixed question: "english" or "same_as_question"
     answer_language: str = os.getenv("ANSWER_LANGUAGE", "english").strip().lower()
 
@@ -259,6 +273,17 @@ if settings.audit_keep_months < 1:
 for _old, _new in (("THINK_LEVEL", None), ("QWEN_THINK", "CHAT_THINK")):
     if os.getenv(_old) is not None:
         print(f"[config] {_old} is no longer used" + (f"; rename it to {_new}." if _new else "; remove it from .env."), flush=True)
+if settings.rerank_device not in ("auto", "cpu", "cuda"):
+    print(f"[config] RERANK_DEVICE '{settings.rerank_device}' is not valid (auto, cpu or cuda); using 'auto'.", flush=True)
+    settings.rerank_device = "auto"
+for _name, _low, _default in (("rerank_candidates", 1, 30), ("rerank_top_k", 1, 5), ("rerank_max_tokens", 64, 512),
+                              ("rerank_batch_size", 1, 8), ("rerank_max_per_doc", 0, 0)):
+    if getattr(settings, _name) < _low:
+        print(f"[config] {_name.upper()} must be at least {_low}; using {_default}.", flush=True)
+        setattr(settings, _name, _default)
+if not 0.0 <= settings.rerank_min_score <= 1.0:
+    print("[config] RERANK_MIN_SCORE must be between 0 and 1; using 0.", flush=True)
+    settings.rerank_min_score = 0.0
 if settings.chat_num_ctx < 1024:
     print("[config] CHAT_NUM_CTX must be at least 1024; using 4096.", flush=True)
     settings.chat_num_ctx = 4096

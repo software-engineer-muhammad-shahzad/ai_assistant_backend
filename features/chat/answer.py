@@ -223,12 +223,20 @@ def _log_selection(question: str, selection: Selection, tr: translate.Translatio
             else:
                 _log(f"[chat] translation failed ({tr.error}) after {tr.seconds:.2f} s: "
                      "searching with the original question only")
+    if s.rerank_note:
+        _log(f"[chat] WARNING: reranker not used ({s.rerank_note}): the normal ranking was used")
     _log(
-        f"[chat] mode: {s.mode} | {s.fetched} candidate(s) found (SEARCH_TOP_K={settings.search_top_k} per search)"
-        f" | best vector similarity {_num(s.best_vector, '.3f', 0)}"
+        f"[chat] mode: {s.mode} | {s.fetched} candidate(s) found "
+        + (f"(RERANK_CANDIDATES={settings.rerank_candidates})" if s.reranked else f"(SEARCH_TOP_K={settings.search_top_k} per search)")
+        + f" | best vector similarity {_num(s.best_vector, '.3f', 0)}"
         f" | top keyword score {_num(s.top_keyword, _KW, 0)}"
     )
-    if s.answers_because:
+    if s.reranked:
+        _log(f"[chat] reranker: best score {_num(s.best_rerank, '.3f', 0)} (RERANK_MIN_SCORE {settings.rerank_min_score}); "
+             f"keeps the best {settings.rerank_top_k}"
+             + (f", at most {settings.rerank_max_per_doc} per document" if settings.rerank_max_per_doc else "")
+             + f"; plus the neighbour of the best; at most {settings.max_chunks} chunk(s)")
+    elif s.answers_because:
         _log(
             f"[chat] can answer because: {s.answers_because}"
             f" (MIN_SIMILARITY {settings.min_similarity}, PG_KEYWORD_MIN_RANK {settings.pg_keyword_min_rank})"
@@ -243,7 +251,8 @@ def _log_selection(question: str, selection: Selection, tr: translate.Translatio
         label = " +" if r.get("extra") else f"{i:>2}"  # "+" = added by the neighbour rule
         why = f" ({r['reason']})" if r.get("reason") else ""
         _log(
-            f"[chat]  {label}. vec {_num(r['vector_similarity'], '.3f', 5)} {_rank(r['vector_rank'])}"
+            f"[chat]  {label}. " + (f"rerank {_num(r.get('rerank_score'), '.3f', 5)} | " if s.reranked else "")
+            + f"vec {_num(r['vector_similarity'], '.3f', 5)} {_rank(r['vector_rank'])}"
             f" | kw {_num(r['keyword_score'], _KW, 5)} {_rank(r['keyword_rank'])}"
             f" | rrf {_num(r['rrf_score'], '.5f', 7)}"
             f" | {r['file_name']} | page {r['page_number']} | chunk {r['chunk_index']}"
@@ -254,13 +263,15 @@ def _log_selection(question: str, selection: Selection, tr: translate.Translatio
         _log(f"[chat] -> sending {len(s.chunks)} chunk(s) to the LLM, in reading order: {order}")
     else:
         _log(
-            f"[chat] -> nothing passed (best vector similarity {_num(s.best_vector, '.3f', 0)}"
-            f" < {settings.min_similarity} and top keyword score {_num(s.top_keyword, _KW, 0)}"
-            f" < {settings.pg_keyword_min_rank}): the LLM will NOT be called"
+            (f"[chat] -> nothing passed (best reranker score {_num(s.best_rerank, '.3f', 0)}"
+             f" < RERANK_MIN_SCORE {settings.rerank_min_score}): the LLM will NOT be called" if s.reranked and s.best_rerank is not None
+             else f"[chat] -> nothing passed (best vector similarity {_num(s.best_vector, '.3f', 0)}"
+                  f" < {settings.min_similarity} and top keyword score {_num(s.top_keyword, _KW, 0)}"
+                  f" < {settings.pg_keyword_min_rank}): the LLM will NOT be called")
         )
     t = s.timings
     stages = " | ".join(
-        f"{name} {t[name]:.1f}" for name in ("embed", "vector", "keyword", "fill", "merge", "neighbour", "total")
+        f"{name} {t[name]:.1f}" for name in ("embed", "vector", "keyword", "fill", "merge", "rerank", "neighbour", "total")
         if name in t
     )
     _log(f"[chat] timings (ms): {stages}")

@@ -28,7 +28,21 @@ from backend.eval import config, metrics
 ROOT = config.BACKEND_DIR.parent
 SETTING_NAMES = ("embed_model", "chat_model", "chat_think", "chat_num_ctx", "search_mode", "search_top_k", "min_similarity",
                  "relative_gap", "max_chunks", "pg_keyword_min_rank", "keyword_keep_top", "rrf_k", "chunk_size",
-                 "chunk_overlap", "embed_batch_size", "ocr_langs")
+                 "chunk_overlap", "embed_batch_size", "ocr_langs", "rerank_enabled", "rerank_model_file", "rerank_candidates",
+                 "rerank_top_k", "rerank_min_score", "rerank_max_per_doc", "rerank_max_tokens")
+
+
+def apply_overrides(pairs: list[str]) -> None:
+    """--config NAME=VALUE (for example rerank_enabled=true): change a setting for this run only, with the type it has."""
+    for pair in pairs:
+        name, sep, raw = pair.partition("=")
+        name = name.strip().lower()
+        if not hasattr(config.settings, name) or not sep:
+            raise SystemExit(f"--config {pair}: use NAME=VALUE with a setting name such as rerank_enabled=true")
+        old = getattr(config.settings, name)
+        value = raw.strip().lower() in ("1", "true", "yes", "on") if isinstance(old, bool) else type(old)(raw.strip())
+        setattr(config.settings, name, value)
+        print(f"setting {name} = {value!r} (this run only)")
 
 
 def load_set(path: Path) -> tuple[dict, list[dict]]:
@@ -105,6 +119,7 @@ def run_question(q: dict) -> dict:
         top5.append({
             "rank": rank, "doc": row["file_name"], "page": row["page_number"], "chunk_index": row["chunk_index"],
             "rrf": row["rrf_score"], "vector": row["vector_similarity"], "keyword": row["keyword_score"],
+            "rerank": row.get("rerank_score"),
             "decision": row.get("decision"), "reason": row.get("reason"),
             "text": " ".join(row["chunk_text"].split())[:150], "hit": score["hits"][rank - 1]})
     return {
@@ -114,6 +129,8 @@ def run_question(q: dict) -> dict:
         "condense": {"used": prepared.condensed, "seconds": prepared.condense_seconds, "error": prepared.condense_error},
         "translation": {"language": tr.language, "english_query": tr.english_query, "seconds": tr.seconds, "error": tr.error},
         "answers_because": selection.answers_because, "best_vector": selection.best_vector, "top_keyword": selection.top_keyword,
+        "reranked": selection.reranked, "best_rerank": selection.best_rerank, "rerank_ms": selection.timings.get("rerank"),
+        "rerank_note": selection.rerank_note, "n_sent": len(selection.chunks),
         "selected": [{"doc": c["file_name"], "page": c["page_number"], "chunk_index": c["chunk_index"]} for c in selection.chunks],
         "top5": top5,
     }
@@ -165,6 +182,18 @@ def compare_text(old: dict, new: dict, old_name: str) -> str:
         else:
             change = f"{(b - a) * 100:+.1f} pt"
         lines.append(label.ljust(24) + fmt(a).strip().rjust(10) + fmt(b).strip().rjust(10) + change.rjust(10))
+    old_cat, new_cat = old.get("metrics_by_category") or {}, new.get("metrics_by_category") or {}
+    if old_cat and new_cat:
+        lines += ["", "per category (old -> new):"]
+        for name in new_cat:
+            if name not in old_cat:
+                continue
+            parts = []
+            for key, label, fmt in ROWS[:8]:
+                a, b = old_cat[name][key], new_cat[name][key]
+                if a is not None and b is not None and key in ("hit@1", "recall@5", "sent_hit", "not_found_accuracy", "false_not_found"):
+                    parts.append(f"{label} {fmt(a).strip()}->{fmt(b).strip()}")
+            lines.append(f"  {name:<20} " + "  ".join(parts))
     lines += ["", "per question:"]
     old_q = {q["id"]: q for q in old["questions"]}
     for q in new["questions"]:
@@ -176,7 +205,10 @@ def compare_text(old: dict, new: dict, old_name: str) -> str:
             now = "no hit"
         if o and o["score"]["answerable"] and not o["score"]["first_hit_rank"]:
             was = "no hit"
-        lines.append(f"  {q['id']:>3}  {verdict:<9} ({was} -> {now})  {q['question'][:60]}")
+        sent = f"sent {o.get('n_sent', len(o.get('selected', [])))}->{q.get('n_sent', len(q['selected']))}" if o else ""
+        r_old, r_new = (o["score"].get("recall5") if o else None), q["score"].get("recall5")
+        recall = f"recall {r_old:.2f}->{r_new:.2f}" if r_old is not None and r_new is not None else ""
+        lines.append(f"  {q['id']:>3}  {verdict:<9} ({was} -> {now}) {recall} {sent}  {q['question'][:50]}")
     return "\n".join(lines)
 
 
@@ -205,7 +237,8 @@ def report_md(run: dict, cmp_text: str | None) -> str:
         if q.get("history"):
             out += ["Earlier turns of this chat (the search question is rewritten from them):"] + [f"> {t['role']}: {t['content']}" for t in q["history"]] + [""]
         out += [f"category {q.get('category')}, lang {q['lang']}, answerable {q['answerable']}: **{status}**; {len(q['selected'])} chunk(s) would go to the model"
-                f" ({q['answers_because'] or 'rejected: below the minimum'}); best vector {q['best_vector']}, top keyword {q['top_keyword']}; search {ms(q['search_ms'])}"]
+                f" ({q['answers_because'] or 'rejected: below the minimum'}); best vector {q['best_vector']}, top keyword {q['top_keyword']}"
+                f"{', best rerank ' + str(q['best_rerank']) + ' (rerank ' + ms(q['rerank_ms']) + ')' if q.get('reranked') else ''}; search {ms(q['search_ms'])}"]
         if q.get("condense", {}).get("used"):
             out.append(f"\nSearch question (rewritten from the chat, {q['condense']['seconds']} s): `{q['searched_as']}`")
         elif q["translation"]["english_query"]:
@@ -214,9 +247,9 @@ def report_md(run: dict, cmp_text: str | None) -> str:
             out.append(f"\nThe rewrite was NOT used ({q['condense']['error']}); the question was searched as typed.")
         if q["expected"]:
             out.append("\nExpected: " + "; ".join(f"{e['doc']} ({e['location']})" for e in q["expected"]))
-        out += ["", "| # | doc | page | rrf | vector | keyword | decision | hit | text |", "|---|---|---|---|---|---|---|---|---|"]
+        out += ["", "| # | doc | page | rerank | rrf | vector | keyword | decision | hit | text |", "|---|---|---|---|---|---|---|---|---|---|"]
         for c in q["top5"]:
-            out.append(f"| {c['rank']} | {c['doc']} | {c['page']} | {c['rrf']} | {c['vector']} | {c['keyword']} | {c['decision']} | "
+            out.append(f"| {c['rank']} | {c['doc']} | {c['page']} | {c.get('rerank')} | {c['rrf']} | {c['vector']} | {c['keyword']} | {c['decision']} | "
                        f"{'yes' if c['hit'] else 'no'} | {c['text'].replace('|', '/')} |")
     return "\n".join(out) + "\n"
 
@@ -229,10 +262,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--check-set", action="store_true", help="only check the expected phrases against the corpus (no database)")
     ap.add_argument("--save-baseline", metavar="NAME", help="keep this run as a baseline under EVAL_BASELINE_DIR")
     ap.add_argument("--compare", metavar="NAME", help="compare with a saved baseline")
+    ap.add_argument("--config", action="append", default=[], metavar="NAME=VALUE",
+                    help="change a setting for this run only (repeatable), e.g. --config rerank_enabled=true")
     args = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):       # Urdu questions on a Windows console
         stream.reconfigure(encoding="utf-8", errors="replace")
 
+    apply_overrides(args.config)
     meta, rows = load_set(args.set)
     set_version = meta.get("set_version") or metrics.NO_VERSION
     if args.check_set:
