@@ -22,7 +22,7 @@ import re
 import time
 from dataclasses import dataclass
 
-from backend.core import llm, prompts
+from backend.core import budget, llm, prompts
 from backend.core.config import settings
 from backend.features.chat import followups, translate
 
@@ -58,11 +58,6 @@ class Prepared:
             return None
         same = " ".join(self.search_text.split()).casefold() == " ".join(self.translation.original.split()).casefold()
         return None if same else self.search_text
-
-
-def _num_ctx() -> int:
-    """The same context size as the answer (features/chat/answer.py), so Ollama does not reload the model for this call."""
-    return 8192 if llm.thinks() else 4096
 
 
 def recent_turns(history: list[dict]) -> list[dict]:
@@ -104,12 +99,16 @@ def _clean(raw: str, question: str) -> str | None:
 def rewrite(question: str, history: list[dict]) -> tuple[str | None, float, str | None]:
     """(the rewritten question or None, seconds, the reason when it is None). Never raises."""
     turns = recent_turns(history)
+    limit = budget.prompt_limit(MAX_TOKENS)
+    while turns and budget.estimate_messages(build_messages(question, turns)) > limit:
+        turns.pop(0)                                  # too big for the window: the oldest turns go first
+        budget.warn("the oldest turn was left out of the follow-up rewrite")
     if not turns:
         return None, 0.0, None
     started = time.perf_counter()
     try:
         raw = llm.chat_text(build_messages(question, turns),
-                            {"temperature": 0, "num_predict": MAX_TOKENS, "num_ctx": _num_ctx()},
+                            {"temperature": 0, "num_predict": MAX_TOKENS},
                             timeout=settings.condense_timeout_seconds, no_think=True)
         query = _clean(raw, question)
         error = None if query else "the model did not return a usable question"

@@ -33,6 +33,8 @@ def test_health_db_counts_the_stored_documents_and_chunks(admin_client, index_te
 
 
 def test_health_ollama_checks_the_embedding_size(admin_client, fake_embed, monkeypatch):
+    from backend.core import llm
+    monkeypatch.setattr(llm, "missing_models", lambda: [])
     body = admin_client.get("/api/health/ollama").json()
     assert body["ollama"] == "connected" and body["embedding_size"] == 1024 and body["embed_model"] == settings.embed_model
     from backend.core import llm
@@ -105,26 +107,31 @@ def test_a_failing_warning_never_breaks_the_report(admin_client, monkeypatch):
 
 def config_output(**env):
     code = ("from backend.core.config import settings as s; "
-            "print(s.think_level, s.followup_suggestions, s.answer_language, s.search_mode, s.ollama_timeout_seconds)")
+            "print(s.chat_num_ctx, s.ollama_keep_alive, s.followup_suggestions, s.answer_language, s.search_mode, s.ollama_timeout_seconds)")
     result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, env={**os.environ, **env})
     return result.returncode, result.stdout + result.stderr
 
 
 def test_invalid_settings_fall_back_with_a_message():
-    code, out = config_output(THINK_LEVEL="extreme", FOLLOWUP_SUGGESTIONS="9", ANSWER_LANGUAGE="klingon",
+    code, out = config_output(CHAT_NUM_CTX="512", FOLLOWUP_SUGGESTIONS="9", ANSWER_LANGUAGE="klingon",
                               SEARCH_MODE="magic", OLLAMA_TIMEOUT_SECONDS="-5")
     assert code == 0
-    for text in ("THINK_LEVEL 'extreme' is not valid", "FOLLOWUP_SUGGESTIONS 9 is not valid",
+    for text in ("CHAT_NUM_CTX must be at least 1024", "FOLLOWUP_SUGGESTIONS 9 is not valid",
                  "ANSWER_LANGUAGE 'klingon' is not valid", "SEARCH_MODE 'magic' is not valid",
                  "OLLAMA_TIMEOUT_SECONDS must be above 0"):
         assert text in out, text
-    assert out.strip().splitlines()[-1] == "low 3 english hybrid 900.0"
+    assert out.strip().splitlines()[-1] == "4096 24h 3 english hybrid 900.0"
+
+
+def test_old_think_settings_are_reported_not_used():
+    code, out = config_output(THINK_LEVEL="high", QWEN_THINK="true")
+    assert code == 0 and "THINK_LEVEL is no longer used; remove it" in out and "QWEN_THINK is no longer used; rename it to CHAT_THINK" in out
 
 
 def test_valid_settings_are_read_from_the_environment():
-    code, out = config_output(THINK_LEVEL="HIGH", FOLLOWUP_SUGGESTIONS="0", ANSWER_LANGUAGE="SAME_AS_QUESTION",
+    code, out = config_output(CHAT_NUM_CTX="8192", OLLAMA_KEEP_ALIVE="-1", FOLLOWUP_SUGGESTIONS="0", ANSWER_LANGUAGE="SAME_AS_QUESTION",
                               SEARCH_MODE="vector", OLLAMA_TIMEOUT_SECONDS="900")
-    assert code == 0 and out.strip().splitlines()[-1] == "high 0 same_as_question vector 900.0"
+    assert code == 0 and out.strip().splitlines()[-1] == "8192 -1 0 same_as_question vector 900.0"
 
 
 @pytest.mark.parametrize("env,message", [
@@ -154,7 +161,7 @@ def test_old_settings_left_in_an_env_file_are_ignored():
     code, out = pg_output(DB_BACKEND="oracle", ORACLE_USER="someone", ORACLE_PASSWORD="", ORACLE_DSN="nowhere:1/none",
                           KEYWORD_MIN_SCORE="not a number", DB_STORAGE_LIMIT_GB="-1", DB_STORAGE_WARN_PERCENT="900")
     assert code == 0 and out.strip().splitlines()[-1].endswith(" False"), out
-    assert "[config]" not in out                                                      # not even a warning
+    assert not [l for l in out.splitlines() if l.startswith("[config]") and "no longer used" not in l]   # not even a warning
 
 
 def test_invalid_postgres_pool_settings_fall_back_with_a_message():

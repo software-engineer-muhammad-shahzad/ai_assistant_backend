@@ -26,7 +26,7 @@ from zoneinfo import ZoneInfo
 from backend.eval import config, metrics
 
 ROOT = config.BACKEND_DIR.parent
-SETTING_NAMES = ("embed_model", "chat_model", "qwen_think", "think_level", "search_mode", "search_top_k", "min_similarity",
+SETTING_NAMES = ("embed_model", "chat_model", "chat_think", "chat_num_ctx", "search_mode", "search_top_k", "min_similarity",
                  "relative_gap", "max_chunks", "pg_keyword_min_rank", "keyword_keep_top", "rrf_k", "chunk_size",
                  "chunk_overlap", "embed_batch_size", "ocr_langs")
 

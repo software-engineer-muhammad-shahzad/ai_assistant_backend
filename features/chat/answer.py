@@ -27,7 +27,7 @@ import sys
 import time
 from collections.abc import Iterator
 
-from backend.core import llm
+from backend.core import budget, llm
 from backend.core.config import settings
 from backend.features.chat import condense, docqa, followups, records, sources as source_selection, translate
 from backend.core.embeddings import EmbeddingError
@@ -37,14 +37,61 @@ HISTORY_MESSAGES = 6          # last messages of the conversation sent to the mo
 MAX_HISTORY_CHARS = 1500      # per history message, so the prompt fits num_ctx
 SOURCE_PREVIEW_CHARS = 1200   # text shown when a source chip is expanded (a whole chunk,
                               # so the reader can find the evidence for the answer)
-LLM_OPTIONS = {"temperature": 0.2, "num_ctx": 4096}
-THINKING_NUM_CTX = 8192       # a thinking model also needs room for its thinking
-
+LLM_OPTIONS = {"temperature": 0.2}      # the context window is CHAT_NUM_CTX, set for every call in core/llm.py
 
 def llm_options() -> dict:
-    """Model options. A thinking model gets a larger context window (otherwise the start of the
-    prompt, with the rules, would be cut off)."""
-    return {**LLM_OPTIONS, "num_ctx": THINKING_NUM_CTX} if llm.thinks() else dict(LLM_OPTIONS)
+    return dict(LLM_OPTIONS)
+
+
+def _rank_key(chunk: dict):
+    """Higher = more important. The lowest is dropped first when the prompt is too big."""
+    return (chunk.get("rrf_score") or 0.0, chunk.get("vector_similarity") or chunk.get("similarity") or 0.0)
+
+
+def fit_messages(question: str, chunks: list[dict], history: list[dict], english_query: str | None = None,
+                 non_english: bool = False, kind: str = "all", file_name: str | None = None) -> tuple[list[dict], list[dict]]:
+    """(messages, chunks used): the prompt, shortened when it would not fit the window. Nothing is cut silently.
+
+    Order: 1. the oldest history messages go, 2. the lowest-ranked chunks go (the best one always stays),
+    3. only then the text of the last chunk and the question are shortened. Every step is logged as a warning."""
+    limit = budget.prompt_limit(budget.reserve_tokens())
+    history = _clean_history(history)
+    chunks = list(chunks)
+
+    def build() -> list[dict]:
+        return build_messages(question, chunks, history, english_query, non_english, kind, file_name)
+
+    messages = build()
+    if budget.estimate_messages(messages) <= limit:
+        return messages, chunks
+    dropped_history = dropped_chunks = 0
+    while history and budget.estimate_messages(messages) > limit:
+        history.pop(0)
+        dropped_history += 1
+        messages = build()
+    while len(chunks) > 1 and budget.estimate_messages(messages) > limit:
+        chunks.remove(min(chunks, key=_rank_key))
+        dropped_chunks += 1
+        messages = build()
+    clipped = False
+    if budget.estimate_messages(messages) > limit:             # one chunk and the question alone are still too big
+        clipped = True
+        overhead = budget.estimate_messages(build_messages("", [{**chunks[0], "chunk_text": ""}], [], english_query,
+                                                           non_english, kind, file_name))
+        room = max(64, limit - overhead)
+        question = budget.clip_text(question, room // 3)
+        chunks[0] = {**chunks[0], "chunk_text": budget.clip_text(chunks[0]["chunk_text"],
+                                                                 max(32, room - budget.estimate_tokens(question)))}
+        messages = build()
+    parts = []
+    if dropped_history:
+        parts.append(f"{dropped_history} oldest history message(s) left out")
+    if dropped_chunks:
+        parts.append(f"{dropped_chunks} lowest-ranked chunk(s) left out")
+    if clipped:
+        parts.append("the text of the last chunk / the question was shortened")
+    budget.warn("; ".join(parts) + f" (prompt limit {limit} tokens)")
+    return messages, chunks
 
 NOT_FOUND = "I could not find this in the approved documents."
 
@@ -325,17 +372,17 @@ def stream_answer(
         yield {"type": "done"}
         return
 
+    # 3. Fit the prompt into the context window (history first, then the lowest-ranked chunks), then show the
+    #    sources that are really used, and ask the chat model.
+    messages, chunks = fit_messages(question, chunks, history or [], tr.english_query,
+                                    non_english=tr.language != "english", kind=plan.kind,
+                                    file_name=plan.files[0]["file_name"] if plan.single_document else None)
     yield {"type": "sources", "sources": [_source(c) for c in chunks]}
-
-    # 3. Ask the chat model and stream its answer.
-    messages = build_messages(question, chunks, history or [], tr.english_query,
-                              non_english=tr.language != "english", kind=plan.kind,
-                              file_name=plan.files[0]["file_name"] if plan.single_document else None)
     stream = None
     block = followups.BlockFilter()      # hides the <followups> block from the user
     llm_started = time.perf_counter()
     first_word_at: float | None = None
-    _log(f"[chat] chat model: {settings.chat_model} | family: {llm.family()} | thinking: {llm.think_label()} "
+    _log(f"[chat] chat model: {settings.chat_model} | thinking: {llm.think_label()} "
          "| waiting for the first answer word (the thinking is never shown or logged)")
     try:
         usage: dict = {}
@@ -349,7 +396,7 @@ def stream_answer(
             if visible:
                 yield {"type": "token", "text": visible}
         finished_at = time.perf_counter()
-        _log(f"[chat] answer finished | model {settings.chat_model} | family {llm.family()} | thinking {llm.think_label()} "
+        _log(f"[chat] answer finished | model {settings.chat_model} | thinking {llm.think_label()} "
              f"| prompt tokens {usage.get('prompt_tokens', 'unknown')} "
              f"| first word {(first_word_at or finished_at) - asked_at:.1f} s "
              f"| total {finished_at - asked_at:.1f} s")

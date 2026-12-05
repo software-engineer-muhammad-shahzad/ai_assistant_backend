@@ -14,14 +14,14 @@ import re
 import time
 from dataclasses import dataclass
 
-from backend.core import llm
+from backend.core import budget, llm
 log = logging.getLogger("rag.translate")
 
 # Arabic script (Urdu is written in it): the main block, supplements and presentation forms.
 _ARABIC = re.compile("[؀-ۿݐ-ݿࢠ-ࣿﭐ-﷿ﹰ-﻿]")
 MAX_QUERY_CHARS = 200
 MAX_TOKENS = 60
-THINKING_TOKENS = 1000     # extra tokens allowed for the thinking of a gpt-oss model
+THINKING_TOKENS = 1000     # extra tokens allowed for the thinking of a model that thinks
 
 SYSTEM_PROMPT = (
     "You turn a question into ONE short English search query for a safety document search.\n"
@@ -96,11 +96,13 @@ def prepare(question: str) -> Translation:
         messages = [{"role": "system", "content": SYSTEM_PROMPT}]
         for src, dst in EXAMPLES:
             messages += [{"role": "user", "content": src}, {"role": "assistant", "content": dst}]
-        messages.append({"role": "user", "content": question})
         # A thinking model uses part of num_predict for its thinking, so it gets more room.
-        options = ({"temperature": 0, "num_predict": MAX_TOKENS + THINKING_TOKENS, "num_ctx": 4096}
-                   if llm.thinks() else
-                   {"temperature": 0, "num_predict": MAX_TOKENS, "num_ctx": 1024})
+        options = {"temperature": 0, "num_predict": MAX_TOKENS + (THINKING_TOKENS if llm.thinks() else 0)}
+        room = budget.prompt_limit(options["num_predict"]) - budget.estimate_messages(messages) - budget.PER_MESSAGE
+        if budget.estimate_tokens(question) > room:           # an extremely long question: only its start is translated
+            budget.warn("the question was shortened for the translation call")
+            question = budget.clip_text(question, max(32, room))
+        messages.append({"role": "user", "content": question})
         query = _clean(llm.chat_text(messages, options))
         if query is None:
             result.error = "the model did not return an English query"

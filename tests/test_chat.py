@@ -54,7 +54,7 @@ def test_the_model_gets_the_numbered_context_and_the_question(docs, fake_llm):
     assert system.startswith(answer.SYSTEM_PROMPT) and "Answer ONLY from the provided context" in system
     assert "[1] near_miss.txt, page 1" in user and "Corrective action" in user and f"Question: {QUESTION}" in user
     assert "other.txt" not in user                                                    # only the chunks that were chosen
-    assert call["stream"] is True and call["options"]["temperature"] == 0.2 and call["options"]["num_ctx"] == 4096
+    assert call["stream"] is True and call["options"]["temperature"] == 0.2 and call["options"]["num_ctx"] == settings.chat_num_ctx
     assert call["think"] is None                                                      # a normal model is not sent `think`
 
 
@@ -117,26 +117,16 @@ def test_history_is_cleaned_before_it_goes_to_the_model(docs, fake_llm):
 
 # ------------------------------------------------------------------ the thinking models
 
-def test_a_gpt_oss_model_gets_the_think_level_and_a_larger_context(docs, fake_llm, monkeypatch):
-    monkeypatch.setattr(settings, "chat_model", "gpt-oss:120b")
-    monkeypatch.setattr(settings, "think_level", "medium")
-    fake_llm.say({"content": "Strap the pallets.", "thinking": "SECRET reasoning about pallets"})
-    events = run()
-    call = fake_llm.calls[0]
-    assert call["think"] == "medium" and call["options"]["num_ctx"] == answer.THINKING_NUM_CTX == 8192
-    assert text_of(events) == "Strap the pallets." and "SECRET" not in json.dumps(events)  # the thinking never leaves
-
-
-def test_the_chat_log_has_model_think_level_prompt_tokens_and_times(docs, fake_llm, monkeypatch, capsys):
-    monkeypatch.setattr(settings, "chat_model", "gpt-oss:120b")
-    monkeypatch.setattr(settings, "think_level", "high")
+def test_the_chat_log_has_model_thinking_prompt_tokens_and_times(docs, fake_llm, monkeypatch, capsys):
+    monkeypatch.setattr(settings, "chat_model", "qwen3.5:9b")
+    monkeypatch.setattr(settings, "chat_think", True)
     fake_llm.say({"content": "Strap the pallets.", "thinking": "SECRET reasoning", "prompt_eval_count": 1234, "eval_count": 8})
     run()
     log = capsys.readouterr().out
-    assert "[chat] chat model: gpt-oss:120b | family: gpt-oss | thinking: high" in log
+    assert "[chat] chat model: qwen3.5:9b | thinking: on" in log
     assert "[chat] first answer word after" in log
     finished = [line for line in log.splitlines() if "answer finished" in line][0]
-    assert "model gpt-oss:120b" in finished and "family gpt-oss" in finished and "thinking high" in finished
+    assert "model qwen3.5:9b" in finished and "thinking on" in finished
     assert "prompt tokens 1234" in finished
     assert "first word" in finished and "total" in finished
     assert "SECRET" not in log                                                       # the thinking is never logged
@@ -147,18 +137,17 @@ def test_the_log_says_when_the_model_reports_no_token_count(docs, fake_llm, monk
     fake_llm.say("ok")
     run()
     finished = [line for line in capsys.readouterr().out.splitlines() if "answer finished" in line][0]
-    assert "family other" in finished and "thinking none" in finished and "prompt tokens unknown" in finished
+    assert "thinking none" in finished and "prompt tokens unknown" in finished
 
 
-@pytest.mark.parametrize("model,qwen_think", [("qwen3.5:9b", False), ("qwen3.5:9b", True)])
-def test_a_qwen_model_gets_true_or_false_and_the_thinking_never_leaves(docs, fake_llm, monkeypatch, capsys, model, qwen_think):
-    monkeypatch.setattr(settings, "chat_model", model)
-    monkeypatch.setattr(settings, "qwen_think", qwen_think)
+@pytest.mark.parametrize("chat_think", [False, True])
+def test_a_qwen_model_gets_true_or_false_and_the_thinking_never_leaves(docs, fake_llm, monkeypatch, capsys, chat_think):
+    monkeypatch.setattr(settings, "chat_model", "qwen3.5:9b")
+    monkeypatch.setattr(settings, "chat_think", chat_think)
     fake_llm.say({"content": "Strap the pallets.", "thinking": "SECRET qwen reasoning"})
     events = run()
     call = fake_llm.calls[0]
-    assert call["think"] is qwen_think
-    assert call["options"]["num_ctx"] == (answer.THINKING_NUM_CTX if qwen_think else answer.LLM_OPTIONS["num_ctx"])
+    assert call["think"] is chat_think and call["options"]["num_ctx"] == settings.chat_num_ctx
     assert text_of(events) == "Strap the pallets." and "SECRET" not in json.dumps(events) + capsys.readouterr().out
 
 
@@ -166,24 +155,25 @@ def test_a_llama_model_is_sent_no_think_setting(docs, fake_llm, monkeypatch):
     monkeypatch.setattr(settings, "chat_model", "llama3.2:3b")
     fake_llm.say("ok")
     run()
-    assert fake_llm.calls[0]["think"] is None and fake_llm.calls[0]["options"]["num_ctx"] == answer.LLM_OPTIONS["num_ctx"]
+    assert fake_llm.calls[0]["think"] is None and fake_llm.calls[0]["options"]["num_ctx"] == settings.chat_num_ctx
 
 
-def test_the_translation_is_sent_think_by_family(fake_llm, monkeypatch):
-    monkeypatch.setattr(settings, "qwen_think", False)
-    for model, expected in (("gpt-oss:120b", "medium"), ("qwen3.5:9b", False), ("llama3.2:3b", None)):
+def test_the_translation_is_sent_think_only_when_the_model_supports_it(fake_llm, monkeypatch):
+    monkeypatch.setattr(settings, "chat_think", False)
+    for model, expected in (("qwen3.5:9b", False), ("llama3.2:3b", None)):
         monkeypatch.setattr(settings, "chat_model", model)
-        monkeypatch.setattr(settings, "think_level", "medium")
         fake_llm.say("chapter 4 title")
         translate.prepare("چپٹر 4 کے title کیا ہے؟")
         assert fake_llm.calls[-1]["think"] == expected and fake_llm.calls[-1]["model"] == model
 
 
-def test_a_model_without_thinking_is_not_sent_the_setting(docs, fake_llm, monkeypatch):
-    monkeypatch.setattr(settings, "chat_model", "llama3.2:3b")
+def test_every_kind_of_call_uses_the_same_context_window(docs, fake_llm, monkeypatch):
+    monkeypatch.setattr(settings, "chat_num_ctx", 5120)
+    fake_llm.say("چپٹر 4 title")
+    translate.prepare("چپٹر 4 کے title کیا ہے؟")
     fake_llm.say("ok")
     run()
-    assert fake_llm.calls[0]["think"] is None and fake_llm.calls[0]["options"]["num_ctx"] == 4096
+    assert [c["options"]["num_ctx"] for c in fake_llm.calls] == [5120, 5120]            # no reload between the two
 
 
 # ------------------------------------------------------------------ follow-up questions
@@ -375,12 +365,13 @@ def test_acronyms_keep_their_spelling_in_the_english_query(fake_llm):
 
 
 def test_translation_of_a_thinking_model(fake_llm, monkeypatch):
-    monkeypatch.setattr(settings, "chat_model", "gpt-oss:120b")
+    monkeypatch.setattr(settings, "chat_model", "qwen3.5:9b")
+    monkeypatch.setattr(settings, "chat_think", True)
     fake_llm.say({"content": "title of chapter 4", "thinking": "hmm"})
     result = translate.prepare("چپٹر 4 کے title کیا ہے؟")
     call = fake_llm.calls[0]
-    assert result.english_query == "title of chapter 4" and call["think"] == "low"
-    assert call["options"]["num_predict"] == translate.MAX_TOKENS + translate.THINKING_TOKENS and call["options"]["num_ctx"] == 4096
+    assert result.english_query == "title of chapter 4" and call["think"] is True
+    assert call["options"]["num_predict"] == translate.MAX_TOKENS + translate.THINKING_TOKENS and call["options"]["num_ctx"] == settings.chat_num_ctx
 
 
 # ------------------------------------------------------------------ POST /api/chat

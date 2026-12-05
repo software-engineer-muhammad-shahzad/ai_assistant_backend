@@ -18,14 +18,13 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
-from backend.core import llm
+from backend.core import budget, llm
 from backend.core.config import settings
 from backend.features.chat.scopes import KEY_FACTS, KEY_POINTS, QUOTES, SUMMARY
 from backend.storage import storage
 
 MIN_OVERLAP = 20
-NUM_CTX = 8192
-THINKING_NUM_CTX = 12288
+FIT_SHARE = 0.9          # a part is planned to use this share of the room, the check afterwards catches the rest
 
 FORMAT_RULES = {
     SUMMARY: ("Write a summary of the document in 5 to 8 plain sentences. Use simple words. "
@@ -106,7 +105,65 @@ def split_parts(pages: list[tuple[int | None, str]], max_chars: int) -> list[lis
 
 
 def _options() -> dict:
-    return {"temperature": 0.1, "num_ctx": THINKING_NUM_CTX if llm.thinks() else NUM_CTX}
+    return {"temperature": 0.1}          # the context window is CHAT_NUM_CTX (core/llm.py)
+
+
+def _limit() -> int:
+    return budget.prompt_limit(budget.reserve_tokens())
+
+
+def _fits(messages: list[dict]) -> bool:
+    return budget.estimate_messages(messages) <= _limit()
+
+
+def part_chars(document: str, rules: str, question: str) -> int:
+    """How many characters of THIS document fit in one call: the density of the text (a spreadsheet takes many more tokens
+    per character than prose) and the window decide, DOC_FULL_TEXT_MAX_CHARS is the upper limit."""
+    overhead = budget.estimate_messages(_ask(rules, "Part 99 of 99 of “" + "x" * 60 + "”:\n\n", question))
+    room = max(200, _limit() - overhead)
+    per_char = budget.estimate_tokens(document) / max(1, len(document))
+    return max(300, min(settings.doc_full_text_max_chars, int(room * FIT_SHARE / per_char)))
+
+
+def _note(part: list[tuple[int | None, str]], index: int, count: int, task: str, file_name: str, question: str) -> list[str]:
+    """The notes for one part. A part that still does not fit is halved until it does (never sent too big)."""
+    text = "\n\n".join(_block(p, t) for p, t in part)
+    messages = _ask(MAP_RULES[task], f"Part {index} of {count} of “{file_name}”:\n\n{text}", question)
+    if _fits(messages):
+        return [llm.chat_text(messages, _options()).strip()]
+    size = sum(len(t) for _, t in part)
+    if size <= 200:
+        budget.warn("a document part was shortened to fit")
+        text = budget.clip_text(text, max(32, _limit() - budget.estimate_messages(_ask(MAP_RULES[task], "", question)) - 40))
+        return [llm.chat_text(_ask(MAP_RULES[task], f"Part {index} of {count} of “{file_name}”:\n\n{text}", question),
+                              _options()).strip()]
+    budget.warn("a document part was too big and was split in two")
+    notes: list[str] = []
+    for smaller in split_parts(part, max(100, size // 2)):
+        notes += _note(smaller, index, count, task, file_name, question)
+    return notes
+
+
+def _reduce(notes: list[str], task: str, file_name: str, question: str) -> str:
+    """The notes joined so that they fit one call. Too many notes are combined in groups first (several rounds)."""
+    def joined(items: list[str]) -> str:
+        return "\n\n".join(f"--- part {i} ---\n{n}" for i, n in enumerate(items, start=1) if n)
+
+    def messages(items: list[str]) -> list[dict]:
+        return _ask(REDUCE_RULES[task], f"Results for the parts of “{file_name}”:\n\n{joined(items)}", question)
+
+    notes = [n for n in notes if n]
+    while len(notes) > 1 and not _fits(messages(notes)):
+        budget.warn("the notes of the parts are combined in groups first")
+        groups: list[list[str]] = [[]]
+        for note in notes:
+            if groups[-1] and not _fits(messages(groups[-1] + [note])):
+                groups.append([])
+            groups[-1].append(note)
+        if len(groups) == len(notes):                 # not one pair fits: stop, the clip below keeps the call small
+            break
+        notes = [llm.chat_text(messages(g), _options()).strip() if len(g) > 1 else g[0] for g in groups]
+    return joined(notes)
 
 
 def _ask(rules: str, body: str, question: str) -> list[dict]:
@@ -125,11 +182,12 @@ def run(task: str, doc_id: int, file_name: str, question: str) -> Iterator[dict]
         return
     total_pages = len({p for p, _ in pages}) or 1
     document = "\n\n".join(_block(p, t) for p, t in pages)
-    limit = max(2000, settings.doc_full_text_max_chars)
+    limit = min(max(2000, settings.doc_full_text_max_chars), part_chars(document, FORMAT_RULES[task], question))
 
-    if len(document) <= limit:
+    whole = _ask(FORMAT_RULES[task], f"Document “{file_name}”:\n\n{document}", question)
+    if len(document) <= limit and _fits(whole):
         yield {"type": "progress", "message": f"Reading {file_name}…"}
-        yield from _stream(_ask(FORMAT_RULES[task], f"Document “{file_name}”:\n\n{document}", question))
+        yield from _stream(whole)
         return
 
     notes = []
@@ -137,12 +195,16 @@ def run(task: str, doc_id: int, file_name: str, question: str) -> Iterator[dict]
     for index, part in enumerate(parts, start=1):
         last = next((p for p, _ in reversed(part) if p is not None), index)
         yield {"type": "progress", "message": f"Reading page {last} of {total_pages}…"}
-        text = "\n\n".join(_block(p, t) for p, t in part)
-        notes.append(llm.chat_text(_ask(MAP_RULES[task], f"Part {index} of {len(parts)} of “{file_name}”:\n\n{text}", question),
-                                   _options()).strip())
+        notes += _note(part, index, len(parts), task, file_name, question)
     yield {"type": "progress", "message": "Putting the answer together…"}
-    joined = "\n\n".join(f"--- part {i} ---\n{n}" for i, n in enumerate(notes, start=1) if n)
-    yield from _stream(_ask(REDUCE_RULES[task], f"Results for the parts of “{file_name}”:\n\n{joined}", question))
+    joined = _reduce(notes, task, file_name, question)
+    final = _ask(REDUCE_RULES[task], f"Results for the parts of “{file_name}”:\n\n{joined}", question)
+    if not _fits(final):                              # one group of notes alone is too big: shortened, never cut silently
+        budget.warn("the combined notes were shortened to fit")
+        overhead = budget.estimate_messages(_ask(REDUCE_RULES[task], f"Results for the parts of “{file_name}”:\n\n", question))
+        final = _ask(REDUCE_RULES[task], f"Results for the parts of “{file_name}”:\n\n"
+                     + budget.clip_text(joined, max(32, _limit() - overhead)), question)
+    yield from _stream(final)
 
 
 def _stream(messages: list[dict]) -> Iterator[dict]:

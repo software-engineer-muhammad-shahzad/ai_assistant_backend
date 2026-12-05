@@ -21,7 +21,7 @@ def on(monkeypatch, fake_llm):
     """The rewrite is switched on; the chat model is the fake. Records the timeout the short client was asked for."""
     monkeypatch.setattr(settings, "condense_enabled", True)
     monkeypatch.setattr(settings, "chat_model", "qwen3.5:9b")
-    monkeypatch.setattr(settings, "qwen_think", True)           # thinking is ON for the answers; the rewrite must still switch it off
+    monkeypatch.setattr(settings, "chat_think", True)           # thinking is ON for the answers; the rewrite must still switch it off
     fake_llm.timeouts = []
 
     def client(timeout=None):
@@ -102,10 +102,10 @@ def test_the_call_is_short_deterministic_and_without_thinking(on):
     on.say("What PPE is needed for alkalis?")
     condense.prepare("And for alkalis?", HISTORY)
     call = on.calls[0]
-    assert call["think"] is False                                       # the answers think (qwen_think is on here), this does not
+    assert call["think"] is False                                       # the answers think (chat_think is on here), this does not
     assert call["options"]["temperature"] == 0 and call["options"]["num_predict"] <= 100
     assert call["stream"] is False and on.timeouts == [settings.condense_timeout_seconds]
-    assert call["options"]["num_ctx"] == answer.llm_options()["num_ctx"]    # the answer's context size: no model reload
+    assert call["options"]["num_ctx"] == settings.chat_num_ctx                  # the one window: no model reload
 
 
 def test_the_prompt_gets_the_last_turns_with_short_answers(on):

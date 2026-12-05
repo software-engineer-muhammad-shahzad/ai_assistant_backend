@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from backend.core import llm
 from backend.core.config import settings
 from backend.features.archives.router import router as archives_router
 from backend.features.audit.router import router as audit_router
@@ -28,8 +29,22 @@ from backend.features.system.storage_usage import router as storage_usage_router
 from backend.features.users.router import router as users_router
 
 
+def check_models() -> None:
+    """Start-up check: are CHAT_MODEL and EMBED_MODEL in Ollama? Only prints; never stops the server (/api/health/ollama shows it too)."""
+    try:
+        problems = llm.missing_models()
+    except Exception as exc:
+        print(f"[ollama] WARNING: could not check the models, Ollama is not reachable at {settings.ollama_host}: {exc}", flush=True)
+        return
+    for problem in problems:
+        print(f"[ollama] WARNING: {problem}", flush=True)
+    if not problems:
+        print(f"[ollama] models found: chat '{settings.chat_model}', embeddings '{settings.embed_model}'", flush=True)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    await asyncio.to_thread(check_models)  # a missing model is reported clearly; the server still starts
     start_worker()  # one background worker that indexes uploaded files in order
     start_maintenance()  # daily: permission expiry log, audit retention, expired uploads
     try:

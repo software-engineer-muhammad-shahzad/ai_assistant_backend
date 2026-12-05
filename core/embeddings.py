@@ -19,7 +19,7 @@ class EmbeddingError(Exception):
 
 def _embed_batch(batch: list[str]) -> list[array]:
     try:
-        result = ollama_client.embed(model=settings.embed_model, input=batch)
+        result = ollama_client.embed(model=settings.embed_model, input=batch, keep_alive=settings.ollama_keep_alive)
         vectors = result["embeddings"]
     except Exception as exc:
         raise EmbeddingError(

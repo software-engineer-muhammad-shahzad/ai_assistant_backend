@@ -143,7 +143,7 @@ def pinned_settings(monkeypatch, tmp_path, request):
 
     values = dict(
         pg_data_dir="", pg_keyword_min_rank=0.09, pg_disk_warn_free_percent=15.0,
-        chat_model="test-model", think_level="low", qwen_think=False, answer_language="english", followup_suggestions=3,
+        chat_model="test-model", chat_think=False, chat_num_ctx=4096, ollama_keep_alive="24h", answer_language="english", followup_suggestions=3,
         search_mode="hybrid", search_top_k=20, min_similarity=0.40, relative_gap=0.06, max_chunks=5,
         keyword_keep_top=2, rrf_k=60,
         chunk_size=1200, chunk_overlap=200, embed_batch_size=16,
@@ -158,7 +158,7 @@ def pinned_settings(monkeypatch, tmp_path, request):
         pg_admin_user="postgres",
     )
     if "real_models" in request.keywords:               # a real-model test uses the models named in backend/.env
-        for name in ("chat_model", "think_level", "qwen_think"):
+        for name in ("chat_model", "chat_think", "chat_num_ctx", "ollama_keep_alive"):
             values.pop(name)
     for name, value in values.items():
         assert hasattr(settings, name), f"unknown setting {name}"
@@ -193,7 +193,6 @@ def fake_llm(monkeypatch, request):
     if "real_models" not in request.keywords:
         from backend.core import llm
         monkeypatch.setattr(llm.ollama_client, "chat", fake.chat)
-        monkeypatch.setattr(llm, "_cannot_think", set())
     return fake
 
 

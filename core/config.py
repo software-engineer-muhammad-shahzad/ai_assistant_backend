@@ -27,8 +27,6 @@ class Settings:
     ollama_host: str = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434")
     embed_model: str = os.getenv("EMBED_MODEL", "bge-m3")
     chat_model: str = os.getenv("CHAT_MODEL", "qwen3.5:9b")
-    # Thinking effort of gpt-oss models: low | medium | high (Qwen uses QWEN_THINK; other models are sent nothing)
-    think_level: str = os.getenv("THINK_LEVEL", "low").strip().lower()
     # Files attached with the paperclip in a chat are removed after this many days (My Uploads files: USER_UPLOAD_DAYS)
     chat_attachment_days: int = int(os.getenv("CHAT_ATTACHMENT_DAYS") or "5")
     # The records database (Oracle 12c, read-only) is not connected yet: the "Records database" choice in the chat
@@ -36,8 +34,13 @@ class Settings:
     records_enabled: bool = os.getenv("RECORDS_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
     # One attached document up to this many characters goes to the model whole; larger ones are read in parts
     doc_full_text_max_chars: int = int(os.getenv("DOC_FULL_TEXT_MAX_CHARS") or "12000")
-    # Qwen3 / Qwen3.5 models take only think = true or false (false = faster on a laptop)
-    qwen_think: bool = os.getenv("QWEN_THINK", "false").strip().lower() in ("1", "true", "yes", "on")
+    # Thinking on (true) or off (false) for the chat model. Only sent to models that support it (core/llm.py MODEL_PROFILES).
+    chat_think: bool = os.getenv("CHAT_THINK", "false").strip().lower() in ("1", "true", "yes", "on")
+    # The ONE context window (tokens) of every chat-model call: answers, follow-up rewrite, translation, document questions.
+    # The same value everywhere, so Ollama never reloads the model between two calls.
+    chat_num_ctx: int = int(os.getenv("CHAT_NUM_CTX") or "4096")
+    # How long Ollama keeps a model in memory after its last use ("24h", "-1" = forever, "0" = unload at once)
+    ollama_keep_alive: str = (os.getenv("OLLAMA_KEEP_ALIVE") or "24h").strip()
     # How long a request to Ollama may take (seconds). A CPU laptop answers slowly.
     ollama_timeout_seconds: float = float(os.getenv("OLLAMA_TIMEOUT_SECONDS") or "900")
 
@@ -253,14 +256,12 @@ if settings.audit_keep_months < 1:
     print("[config] AUDIT_KEEP_MONTHS must be at least 1; using 2.", flush=True)
     settings.audit_keep_months = 2
 
-THINK_LEVELS = ("low", "medium", "high")
-if settings.think_level not in THINK_LEVELS:
-    print(
-        f"[config] THINK_LEVEL '{settings.think_level}' is not valid "
-        f"(use one of {', '.join(THINK_LEVELS)}); using 'low'.",
-        flush=True,
-    )
-    settings.think_level = "low"
+for _old, _new in (("THINK_LEVEL", None), ("QWEN_THINK", "CHAT_THINK")):
+    if os.getenv(_old) is not None:
+        print(f"[config] {_old} is no longer used" + (f"; rename it to {_new}." if _new else "; remove it from .env."), flush=True)
+if settings.chat_num_ctx < 1024:
+    print("[config] CHAT_NUM_CTX must be at least 1024; using 4096.", flush=True)
+    settings.chat_num_ctx = 4096
 if settings.ollama_timeout_seconds <= 0:
     print("[config] OLLAMA_TIMEOUT_SECONDS must be above 0; using 900.", flush=True)
     settings.ollama_timeout_seconds = 900.0
