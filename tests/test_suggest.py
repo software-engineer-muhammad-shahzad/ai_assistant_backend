@@ -210,3 +210,63 @@ def test_near_duplicates_are_removed_in_code():
                                       ["what ppe is needed for acid?"], 3)
     assert got == ["Who checks the gloves?"]
     assert followups.clean_suggestions(["Q one here?", "q one here", "Q two here?"], [], 3) == ["Q one here?", "Q two here?"]
+
+
+# ------------------------------------------------------------------ the answer is complete BEFORE the suggestions
+
+def test_done_and_saved_come_before_the_suggestions_and_the_answer_is_already_saved(user_client, index_text, fake_llm, monkeypatch):
+    from backend.features.chat import suggest as suggest_module
+    monkeypatch.setattr(settings, "followup_suggestions", 3)
+    index_text("near_miss.txt", "A near miss is an unplanned event that did not cause injury. The corrective action must be recorded. " * 3)
+    seen = {}
+
+    real = suggest_module.normal
+
+    def slow_normal(*args, **kwargs):
+        # while the suggestions are being written the answer is ALREADY in the saved chat
+        sid = seen["sid"]
+        seen["saved_then"] = [m["content"] for m in user_client.get(f"/api/chats/{sid}").json()["messages"]]
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(suggest_module, "normal", slow_normal)
+    import json
+    original = user_client.post
+    fake_llm.say("The corrective action must be recorded.", "Who records it?\nWhen is it recorded?\nWhere is it kept?")
+    lines = []
+    with user_client.stream("POST", "/api/chat", json={"message": "near miss corrective action"}) as r:
+        for line in r.iter_lines():
+            if not line.strip():
+                continue
+            event = json.loads(line)
+            lines.append(event)
+            if event["type"] == "session":
+                seen["sid"] = event["session_id"]
+    kinds = [e["type"] for e in lines]
+    assert kinds[-3:] == ["saved", "done", "followups"]
+    assert [e for e in lines if e["type"] == "saved"][0]["suggesting"] is True
+    assert seen["saved_then"][-1] == "The corrective action must be recorded."
+    # the suggestions are saved with the answer afterwards
+    saved = user_client.get(f"/api/chats/{seen['sid']}").json()["messages"][-1]
+    assert saved["followups"] == ["Who records it?", "When is it recorded?", "Where is it kept?"]
+
+
+def test_a_failing_suggestion_call_leaves_the_saved_answer_alone(user_client, index_text, fake_llm, monkeypatch):
+    import json
+    monkeypatch.setattr(settings, "followup_suggestions", 3)
+    index_text("near_miss.txt", "A near miss is an unplanned event that did not cause injury. The corrective action must be recorded. " * 3)
+    fake_llm.say("The corrective action must be recorded.", RuntimeError("the model is gone"))
+    r = user_client.post("/api/chat", json={"message": "near miss corrective action"})
+    events = [json.loads(x) for x in r.text.splitlines() if x.strip()]
+    assert [e["type"] for e in events][-2:] == ["saved", "done"] and not any(e["type"] in ("followups", "error") for e in events)
+    saved = user_client.get(f"/api/chats/{events[0]['session_id']}").json()["messages"][-1]
+    assert saved["content"] == "The corrective action must be recorded." and saved["followups"] == []
+
+
+def test_no_suggestions_wanted_when_switched_off(user_client, index_text, fake_llm, monkeypatch):
+    import json
+    monkeypatch.setattr(settings, "followup_suggestions", 0)
+    index_text("near_miss.txt", "A near miss is an unplanned event that did not cause injury. The corrective action must be recorded. " * 3)
+    fake_llm.say("The corrective action must be recorded.")
+    r = user_client.post("/api/chat", json={"message": "near miss corrective action"})          # setting 0 in the tests
+    events = [json.loads(x) for x in r.text.splitlines() if x.strip()]
+    assert [e for e in events if e["type"] == "saved"][0]["suggesting"] is False

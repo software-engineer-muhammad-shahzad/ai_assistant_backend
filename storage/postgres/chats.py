@@ -115,6 +115,11 @@ class PostgresChatStore(ChatStore):
                                (session_id, message_id)).fetchone()
         return _message(row) if row else None
 
+    def set_followups(self, session_id, message_id, questions) -> bool:
+        with transaction() as conn:
+            return conn.execute("UPDATE chat_messages SET followups = %s WHERE session_id = %s AND message_id = %s AND role = 'assistant'",
+                                (Jsonb(list(questions)), session_id, message_id)).rowcount > 0
+
     def add_more_followups(self, session_id, message_id, questions, rounds) -> bool:
         with transaction() as conn:
             return conn.execute(

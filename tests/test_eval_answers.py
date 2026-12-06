@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from backend.core import prompts
 from backend.eval import answer_checks as ac, metrics
 
 
@@ -187,7 +188,7 @@ def test_the_real_set_has_facts_for_every_answerable_question_and_a_new_version(
     from backend.eval import config
     from backend.eval.retrieval import load_set
     meta, rows = load_set(config.DEFAULT_SET)
-    assert meta["set_version"] == "dev-v5" and {"dev-v4", "dev-v5"} <= set(meta["changes"])
+    assert meta["set_version"] == "dev-v6" and {"dev-v4", "dev-v5", "dev-v6"} <= set(meta["changes"])
     for q in rows:
         if q["answerable"]:
             assert q["answer_facts"] and all(isinstance(f, list) and f and all(isinstance(v, str) and v for v in f) for f in q["answer_facts"])
@@ -247,3 +248,72 @@ def test_the_answer_runner_refuses_a_set_without_facts(tmp_path):
                  encoding="utf-8")
     with pytest.raises(SystemExit, match="no answer_facts"):
         answers.main(["--set", str(p)])
+
+
+# ------------------------------------------------------------------------------------------- must_not_contain (dev-v6)
+
+def _banned_rows():
+    from backend.eval import config
+    from backend.eval.retrieval import load_set
+    return {q["id"]: q for q in load_set(config.DEFAULT_SET)[1] if q.get("must_not_contain")}
+
+
+def test_a_forbidden_value_makes_a_correct_looking_answer_wrong_and_names_the_phrase():
+    q = _banned_rows()[6]
+    right = ac.check_answer(q, "Flush with water for at least 15 minutes.", [{"file_name": q["expected"][0]["doc"]}], "english")
+    assert right["facts"]["verdict"] == "correct" and right["facts"]["forbidden_hits"] == [] and right["failures"] == []
+    wrong = ac.check_answer(q, "Flush with water for 10 to 15 minutes.", [{"file_name": q["expected"][0]["doc"]}], "english")
+    assert wrong["facts"]["verdict"] == "wrong" and wrong["facts"]["forbidden_hits"] == ["10 to 15"]       # "15 minutes" is there, still WRONG
+    assert any("WRONG" in f and "10 to 15" in f for f in wrong["failures"])
+
+
+@pytest.mark.parametrize("answer", ["flush for 10-15 minutes", "flush for 10 - 15 minutes", "flush for 10–15 minutes", "flush for ۱۰ سے ۱۵ منٹ",
+                                    "flush for TEN minutes", "پانی سے دس سے پندرہ منٹ تک دھونا", "wash for ١٠ منٹ"])
+def test_forbidden_variants_dashes_digits_urdu_and_case_are_all_caught(answer):
+    assert ac.check_forbidden(answer, _banned_rows()[6]["must_not_contain"])
+
+
+def test_forbidden_numbers_are_not_found_inside_longer_numbers_or_words():
+    banned = _banned_rows()[5]["must_not_contain"]
+    assert ac.check_forbidden("keep ignition sources at least 11 metres away", banned) == []
+    assert ac.check_forbidden("keep ignition sources at least 110 metres away", banned) == []                 # 110 is not 10
+    assert ac.check_forbidden("ignition sources at least 10 metres away", banned) == ["10 metres"]
+    assert ac.check_forbidden("آگ کے ذرائع کم از کم 11 میٹر دور", banned) == []
+    assert ac.check_forbidden("آگ کے ذرائع ۱۵ میٹر دور", banned) == ["15 میٹر"]
+
+
+def test_the_oxygen_range_must_be_exactly_as_written():
+    banned = _banned_rows()[3]["must_not_contain"]
+    assert ac.check_forbidden("Oxygen must be between 19.5% and 23.5%.", banned) == []
+    assert ac.check_forbidden("Oxygen must be 19.5-23.5%.", banned) == []                                    # "19.5-23" is not part of "19.5-23.5"
+    assert ac.check_forbidden("Oxygen must be 19.5-23%.", banned) == ["19.5-23"]
+    assert ac.check_forbidden("Oxygen must be 20 to 23.5%.", banned) == ["20 to 23.5"]
+
+
+def test_the_answer_prompt_has_the_exact_numbers_rule_next_to_answer_only_what_was_asked():
+    text = prompts.load("answer.txt")
+    assert "Answer only what was asked" in text and "copied exactly as written in the sources" in text
+    for word in ("at least", "not more than", "within", "Never round", "ranges", "each value with its source"):
+        assert word in text
+
+
+def test_must_not_contain_is_checked_in_the_set_file():
+    row = {"id": 1, "question": "q", "lang": "en", "answerable": True, "expected": [{"doc": "a", "must_contain": ["x"]}], "answer_facts": [["x"]]}
+    assert not [p for p in metrics.validate_set([{**row, "must_not_contain": ["10 minutes"]}]) if "must_not_contain" in p]
+    for bad in ([], "10 minutes", [""], [3]):
+        assert any("must_not_contain" in p for p in metrics.validate_set([{**row, "must_not_contain": bad}]))
+    unanswerable = {**row, "answerable": False, "forbidden": ["x"]}
+    unanswerable.pop("answer_facts")
+    assert any("must_not_contain" in p for p in metrics.validate_set([{**unanswerable, "must_not_contain": ["x"]}]))
+
+
+def test_the_answer_runner_switches_suggestions_off_and_records_it(tmp_path, monkeypatch):
+    from backend.eval import answers, config
+    monkeypatch.setattr(config.settings, "followup_suggestions", 3)
+    p = tmp_path / "s.jsonl"
+    p.write_text('{"_meta":{"set_version":"x"}}\n{"id":1,"question":"q","lang":"en","answerable":true,"expected":[{"doc":"a","must_contain":["x"]}]}\n',
+                 encoding="utf-8")
+    with pytest.raises(SystemExit):
+        answers.main(["--set", str(p)])                          # stops at the set check, after the switch
+    assert config.settings.followup_suggestions == 0
+    assert "followup_suggestions" in answers.ANSWER_SETTINGS     # so it is written into every run's settings

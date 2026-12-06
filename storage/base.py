@@ -419,6 +419,10 @@ class ChatStore(ABC):
         """One message of the session (None when there is no such message in it)."""
 
     @abstractmethod
+    def set_followups(self, session_id: int, message_id: int, questions: list[str]) -> bool:
+        """Save the suggested follow-up questions of a saved answer (they arrive after the answer is saved)."""
+
+    @abstractmethod
     def add_more_followups(self, session_id: int, message_id: int, questions: list[str], rounds: int) -> bool:
         """Append `questions` to the message's followups and set its more_rounds to `rounds` ("What else can I ask?")."""
 

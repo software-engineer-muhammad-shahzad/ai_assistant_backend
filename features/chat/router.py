@@ -41,7 +41,7 @@ from backend.core.timeutil import utcnow
 from backend.features.chat import history as chat_history
 from backend.features.chat import scopes, suggest
 from backend.features.chat import sources as source_selection
-from backend.features.chat.answer import NOT_FOUND, stream_answer
+from backend.features.chat.answer import NOT_FOUND, stream_answer, wants_suggestions
 from backend.storage import storage
 from backend.features.users.models import User
 
@@ -82,6 +82,7 @@ async def _events(request: ChatRequest, user: User, http: Request, session_id: i
     # a normal (blocking) generator; the user's own chat files are searched too
     events = stream_answer(request.message, history, owner_user=user.username, plan=plan, shown=shown)
     message_id: int | None = None         # the saved question
+    answer_id: int | None = None          # the saved answer (the suggestions are added to it when they arrive)
     saved = False                         # the turn is saved BEFORE the last event, so the browser can learn the answer's id
     finished = object()
     try:
@@ -113,14 +114,21 @@ async def _events(request: ChatRequest, user: User, http: Request, session_id: i
             elif event.get("type") == "followups":
                 saved_followups = list(event.get("questions", []))
                 suggested = len(saved_followups)
+                if saved and answer_id is not None and saved_followups:      # the answer is already saved: add them to it
+                    try:
+                        await anyio.to_thread.run_sync(lambda: storage().chats.set_followups(session_id, answer_id, saved_followups))
+                    except Exception as exc:                                  # the answer and the chat are not affected
+                        print(f"[chat] WARNING: the suggestions could not be saved: {exc}", flush=True)
             elif event.get("type") == "done":
                 outcome = {"success": True}
                 message_id, answer_id, found = await anyio.to_thread.run_sync(lambda: _save(
                     session_id, request.message, asked_at, answer, searched_as, saved_sources, saved_followups, plan, search_used))
                 saved = True
                 if answer_id is not None:
-                    left = settings.more_suggestions_max_rounds if found and any(s.get("chunk_id") is not None for s in saved_sources) else 0
-                    yield _line({"type": "saved", "message_id": answer_id, "more_left": left})
+                    from_passages = found and any(s.get("chunk_id") is not None for s in saved_sources)
+                    left = settings.more_suggestions_max_rounds if from_passages else 0
+                    yield _line({"type": "saved", "message_id": answer_id, "more_left": left,
+                                 "suggesting": from_passages and wants_suggestions(answer)})
             elif event.get("type") == "error":
                 outcome = {"success": False, "error": str(event.get("message"))[:300]}
             yield _line(event)

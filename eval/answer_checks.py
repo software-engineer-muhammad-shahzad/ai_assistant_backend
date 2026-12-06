@@ -85,6 +85,20 @@ def check_facts(answer: str, facts: list[list[str]]) -> dict:
     return {"verdict": verdict, "found": found, "missing": missing, "matched": matched}
 
 
+_DASHES = str.maketrans({"–": "-", "—": "-", "−": "-", "‑": "-"})
+
+
+def _flat(text: str) -> str:
+    """Dashes of every kind become "-" and the spaces around them go ("10 - 15", "10–15" and "10-15" are one thing)."""
+    return re.sub(r"\s*-\s*", "-", (text or "").translate(_DASHES))
+
+
+def check_forbidden(answer: str, phrases: list[str]) -> list[str]:
+    """The `must_not_contain` phrases that appear in the answer (same normalisation as the facts: Urdu digits -> 0-9,
+    case, Arabic marks, dashes; a number is never found inside a longer number)."""
+    return [p for p in phrases if contains(_flat(answer), _flat(p))]
+
+
 def sentences(text: str) -> list[str]:
     parts = re.split(r"(?<=[.!?۔؟])\s+|\n+", text or "")
     return [p.strip() for p in parts if p.strip()]
@@ -157,11 +171,15 @@ def check_answer(q: dict, answer: str, sources: list[dict], answer_language: str
     if q["answerable"]:
         facts = check_facts(answer, q.get("answer_facts") or [])
         wording = not_found_wording(answer)
+        hits = check_forbidden(answer, q.get("must_not_contain") or [])
+        if hits:
+            facts["verdict"] = "wrong"                                   # a forbidden (dangerous) value is WRONG, whatever else is right
+        facts["forbidden_hits"] = hits
         out["facts"] = facts
         out["false_refusal"] = bool(wording) and not facts["found"]
         out["citations"] = check_citations(sources, [e["doc"] for e in q["expected"]], answer)
         out["failures"] = ([] if facts["verdict"] == "correct" else
-                           [f"{facts['verdict']}: missing fact(s) {facts['missing']}"]) \
+                           [f"{facts['verdict']}: missing fact(s) {facts['missing']}"])             + ([f"WRONG: contains the forbidden value(s) {hits}"] if hits else []) \
             + (["false refusal (answered as not found)"] if out["false_refusal"] else []) \
             + ([] if out["citations"]["cited_ok"] else ["no expected document among the sources shown"]) \
             + ([] if out["language"]["ok"] in (True, None) else ["wrong language"])

@@ -102,7 +102,7 @@ def run_question(q: dict) -> dict:
     checks = ac.check_answer(q, got["answer"], got["sources"], config.settings.answer_language)
     return {"id": q["id"], "question": q["question"], "lang": q["lang"], "category": q.get("category"), "history": q.get("history"),
             "answerable": q["answerable"], "expected_docs": [e["doc"] for e in q["expected"]],
-            "answer_facts": q.get("answer_facts"), "forbidden": q.get("forbidden"), **got, "checks": checks}
+            "answer_facts": q.get("answer_facts"), "forbidden": q.get("forbidden"), "must_not_contain": q.get("must_not_contain"), **got, "checks": checks}
 
 
 # ---------------------------------------------------------------------------------------------------- numbers
@@ -210,6 +210,7 @@ def report_md(run: dict, cmp_text: str | None) -> str:
            f"* git commit: {r['git']['commit']}{' (uncommitted changes present)' if r['git']['dirty'] else ''}",
            f"* database: {r['database']} (never the chatbot database); chat model **{run['settings']['chat_model']}**, "
            f"thinking {run['settings']['chat_think']}, context window {run['settings']['chat_num_ctx']}",
+           f"* follow-up suggestions: {'OFF (not part of the evaluation)' if not run['settings'].get('followup_suggestions') else 'ON (' + str(run['settings']['followup_suggestions']) + ')'}",
            f"* total run time: {r['minutes']} minutes", "", "## Scorecard", "", "```", scorecards(run), "```", ""]
     out += ["## Unanswerable questions", ""]
     for q in (x for x in results if not x["answerable"]):
@@ -249,6 +250,8 @@ def report_md(run: dict, cmp_text: str | None) -> str:
             f = c["facts"]
             out.append(f"Facts: found {f['found']} of {len(q['answer_facts'])}" + (f", missing {f['missing']}" if f["missing"] else "")
                        + f" ({'; '.join(f'{n}: {v}' for n, v in f['matched'].items())})")
+            if f.get("forbidden_hits"):
+                out.append(f"**WRONG: the answer contains a forbidden value: {f['forbidden_hits']}**")
             ci = c["citations"]
             out.append(f"Sources shown: {ci['sources_shown']} ({', '.join(sorted({s['file_name'] for s in q['sources']})) or 'none'}); "
                        f"expected document among them: {'yes' if ci['cited_ok'] else 'NO'}; [n] markers in the text: {ci['markers']}")
@@ -279,7 +282,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
-    apply_overrides(args.config)
+    config.settings.followup_suggestions = 0          # the evaluation does not test suggestions: no extra model call, no extra time
+    apply_overrides(args.config)                      # (an explicit --config followup_suggestions=3 still wins)
     meta, rows = load_set(args.set)
     set_version = meta.get("set_version") or metrics.NO_VERSION
     if args.only:

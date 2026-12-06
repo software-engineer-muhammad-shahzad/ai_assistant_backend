@@ -448,8 +448,8 @@ def chat(client, message=QUESTION, history=None, raw=False, **extra):
 def test_the_chat_route_streams_lines_and_records_the_question(user_client, docs, fake_llm, audit_events, suggestions_on):
     fake_llm.say("Strap the pallets.", "Who signed the report?\nWhat is the date?\nWhere is the form kept?")
     events = chat(user_client)
-    assert kinds(events)[:2] == ["session", "sources"] and kinds(events)[-3:] == ["followups", "saved", "done"]
-    assert events[-2]["message_id"] > 0 and events[-2]["more_left"] == 2                      # the answer's id and the clicks left
+    assert kinds(events)[:2] == ["session", "sources"] and kinds(events)[-3:] == ["saved", "done", "followups"]
+    assert events[-3]["message_id"] > 0 and events[-3]["more_left"] == 2                      # the answer's id and the clicks left
     row = audit_events("CHAT_QUESTION")[0]
     assert row["success"] is True and row["username"] == "e1001" and row["details"]["question"] == QUESTION
     details = row["details"]

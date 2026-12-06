@@ -177,6 +177,10 @@ def validate_set(rows: list[dict]) -> list[str]:
         if forbidden is not None and (q.get("answerable") is not False or not isinstance(forbidden, list)
                                       or not all(isinstance(v, str) and v.strip() for v in forbidden)):
             problems.append(f"{where}: forbidden must be a list of texts (unanswerable questions only)")
+        banned = q.get("must_not_contain")
+        if banned is not None and (q.get("answerable") is not True or not isinstance(banned, list) or not banned
+                                   or not all(isinstance(v, str) and v.strip() for v in banned)):
+            problems.append(f"{where}: must_not_contain must be a list of texts (answerable questions only)")
         for item in expected:
             if not item.get("doc") or not item.get("must_contain") or len(item["must_contain"]) > 3:
                 problems.append(f"{where}: every expected item needs 'doc' and 1-3 'must_contain' phrases")

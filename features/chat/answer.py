@@ -15,11 +15,12 @@ sends each event to the browser as one line of JSON (newline-delimited JSON):
     {"type": "token",   "text": "..."}        (many, the answer word by word)
     {"type": "final_answer", "text": "..."}    (only when the answer had suggestions written as normal text;
                                                 the text replaces the streamed answer)
-    {"type": "followups", "questions": [...]}  (only when the answer had suggestions)
-    {"type": "done"}                           (always the last event on success)
+    {"type": "done"}                           (the ANSWER is complete: the route saves it now)
+    {"type": "followups", "questions": [...]}  (only when there are suggestions; arrives AFTER done, when the extra model call
+                                                is finished: the answer never waits for it)
     {"type": "error",   "message": "..."}      (last event when something failed)
 
-Order: query (when translated), sources, then tokens, then final_answer / followups (when any), then done.
+Order: query (when translated), sources, then tokens, then final_answer (when any), then done, then followups (when any).
 """
 from __future__ import annotations
 
@@ -283,6 +284,11 @@ def _whole_document_source(doc: dict) -> dict:
             "whole_document": True, "text": "The whole document was read to write this answer."}
 
 
+def wants_suggestions(answer: str) -> bool:
+    """Will a suggestions call follow this answer? (switched on, and not a "not found" answer)"""
+    return followups.enabled() and not followups.not_found_answer(answer)
+
+
 def _regenerate(question: str, chunks: list[dict], history: list[dict], tr: translate.Translation,
                 plan: source_selection.Plan, wanted: str) -> tuple[str, list[str]] | None:
     """ONE more answer with the stronger language instruction: (the clean answer, the suggestions), or None if it failed.
@@ -461,15 +467,15 @@ def stream_answer(
                 clean, replaced = again, True
         if replaced:
             yield {"type": "final_answer", "text": clean}
-        # The suggestions come from their own short call (a little randomness, the passages of this answer, never a repeat of
-        # one already shown in the chat). A "not found" answer gets none.
-        if followups.enabled() and not followups.not_found_answer(clean):
+        yield {"type": "done"}              # the answer is complete: it is saved and the Stop button goes off NOW
+        # The suggestions come afterwards, from their own short call (a little randomness, the passages of this answer, never a
+        # repeat of one already shown in the chat). A "not found" answer gets none. A failure here changes nothing else.
+        if wants_suggestions(clean):
             started_at = time.perf_counter()
             questions = suggest.normal(question, clean, [c["chunk_text"] for c in chunks], shown or [], wanted == language.URDU)
             _log(f"[chat] follow-up suggestions ({time.perf_counter() - started_at:.1f} s): {questions if questions else 'none'}")
             if questions:
                 yield {"type": "followups", "questions": questions}
-        yield {"type": "done"}
     except GeneratorExit:
         _log(f"[chat] stopped by the user after {time.perf_counter() - asked_at:.1f} s")
         raise  # the browser stopped the answer
