@@ -131,11 +131,18 @@ URDU_MIN = 0.5      # an Urdu question: at least half of the letters in Urdu scr
 ENGLISH_MAX = 0.1   # an English question: almost no Arabic script
 
 
-def check_language(question_lang: str, answer: str) -> dict:
-    """ok is None when the check does not apply (a mixed question, or the app's standard English not-found sentence)."""
+def check_language(question_lang: str, answer: str, answer_language: str = "english") -> dict:
+    """ok is None when the check does not apply (the app's standard English not-found sentence, or a mixed question
+    when the answers follow the question's language).
+
+    answer_language is the app's ANSWER_LANGUAGE: "english" (the default) expects an English answer to EVERY question,
+    "same_as_question" expects an Urdu answer to an Urdu question."""
     share = round(arabic_share(answer), 3)
     if is_standard_not_found(answer):
         return {"ok": None, "share": share, "note": "standard not-found sentence (English only)"}
+    if answer_language != "same_as_question":
+        names = {"ur": "Urdu", "en": "English"}.get(question_lang, "mixed")
+        return {"ok": share <= ENGLISH_MAX, "share": share, "note": f"{names} question: English answer expected (ANSWER_LANGUAGE=english)"}
     if question_lang == "ur":
         return {"ok": share >= URDU_MIN, "share": share, "note": "Urdu question: mainly Urdu script expected"}
     if question_lang == "en":
@@ -143,9 +150,9 @@ def check_language(question_lang: str, answer: str) -> dict:
     return {"ok": None, "share": share, "note": "mixed question: not scored"}
 
 
-def check_answer(q: dict, answer: str, sources: list[dict]) -> dict:
+def check_answer(q: dict, answer: str, sources: list[dict], answer_language: str = "english") -> dict:
     """All checks of one answer (q = the question row of the set)."""
-    out = {"language": check_language(q["lang"], answer)}
+    out = {"language": check_language(q["lang"], answer, answer_language)}
     if q["answerable"]:
         facts = check_facts(answer, q.get("answer_facts") or [])
         wording = not_found_wording(answer)

@@ -115,14 +115,29 @@ def test_a_citation_needs_an_expected_document_among_the_sources():
 
 # -------------------------------------------------------------------------------------------------- language
 
+SAME = "same_as_question"
+
+
+def test_english_answers_are_expected_for_every_question_by_default():
+    urdu, english = "ہیلمٹ ہر پانچ سال بعد تبدیل کریں", "Helmets are replaced every five years."
+    for lang in ("ur", "mixed", "en"):
+        assert ac.check_language(lang, english)["ok"] is True                       # ANSWER_LANGUAGE=english (the default)
+        assert ac.check_language(lang, urdu)["ok"] is False
+    assert ac.check_language("ur", english, "same_as_question")["ok"] is False      # the old mode still works
+    assert ac.check_language("ur", "I could not find this in the approved documents.")["ok"] is None
+    q = {"id": 5, "lang": "ur", "answerable": True, "expected": [{"doc": "a.pdf"}], "answer_facts": [["11 metres"]]}
+    assert ac.check_answer(q, "Keep them 11 metres away.", [{"file_name": "a.pdf"}])["failures"] == []
+    assert "wrong language" in ac.check_answer(q, "11 میٹر", [{"file_name": "a.pdf"}])["failures"]
+
+
 def test_language_checks():
-    assert ac.check_language("ur", "ہیلمٹ ہر پانچ سال بعد تبدیل کریں")["ok"] is True
-    assert ac.check_language("ur", "Helmets are replaced every five years.")["ok"] is False
-    assert ac.check_language("en", "Helmets are replaced every five years.")["ok"] is True
-    assert ac.check_language("en", "ہیلمٹ ہر پانچ سال بعد تبدیل کریں")["ok"] is False
-    assert ac.check_language("mixed", "anything")["ok"] is None
-    assert ac.check_language("ur", "I could not find this in the approved documents.")["ok"] is None     # the English standard sentence
-    assert ac.check_language("ur", "ضروری ہے کہ nitrile دستانے اور حفاظتی چشمے پہنیں")["ok"] is True       # technical terms stay English
+    assert ac.check_language("ur", "ہیلمٹ ہر پانچ سال بعد تبدیل کریں", SAME)["ok"] is True
+    assert ac.check_language("ur", "Helmets are replaced every five years.", SAME)["ok"] is False
+    assert ac.check_language("en", "Helmets are replaced every five years.", SAME)["ok"] is True
+    assert ac.check_language("en", "ہیلمٹ ہر پانچ سال بعد تبدیل کریں", SAME)["ok"] is False
+    assert ac.check_language("mixed", "anything", SAME)["ok"] is None
+    assert ac.check_language("ur", "I could not find this in the approved documents.", SAME)["ok"] is None     # the English standard sentence
+    assert ac.check_language("ur", "ضروری ہے کہ nitrile دستانے اور حفاظتی چشمے پہنیں", SAME)["ok"] is True       # technical terms stay English
 
 
 # ------------------------------------------------------------------------------------------- the whole check
@@ -161,7 +176,7 @@ def test_the_real_set_has_facts_for_every_answerable_question_and_a_new_version(
     from backend.eval import config
     from backend.eval.retrieval import load_set
     meta, rows = load_set(config.DEFAULT_SET)
-    assert meta["set_version"] == "dev-v3"
+    assert meta["set_version"] == "dev-v4" and "dev-v4" in meta["changes"]
     for q in rows:
         if q["answerable"]:
             assert q["answer_facts"] and all(isinstance(f, list) and f and all(isinstance(v, str) and v for v in f) for f in q["answer_facts"])
@@ -171,6 +186,7 @@ def test_the_real_set_has_facts_for_every_answerable_question_and_a_new_version(
     q12 = next(q for q in rows if q["id"] == 12)
     assert q12["answer_facts"] == [["200 litres", "200 liters", "200 l", "200 لیٹر"]]
     assert "level ii" in [v.lower() for v in next(q for q in rows if q["id"] == 2)["answer_facts"][0]]
+    assert next(q for q in rows if q["id"] == 31)["answer_facts"] == [["nitrile", "نائٹرائل"]]       # the conversation was about gloves
 
 
 def test_the_set_check_refuses_malformed_answer_fields():

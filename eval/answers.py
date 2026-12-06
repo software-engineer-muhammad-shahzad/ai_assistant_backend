@@ -98,7 +98,7 @@ def ask(q: dict) -> dict:
 
 def run_question(q: dict) -> dict:
     got = ask(q)
-    checks = ac.check_answer(q, got["answer"], got["sources"])
+    checks = ac.check_answer(q, got["answer"], got["sources"], config.settings.answer_language)
     return {"id": q["id"], "question": q["question"], "lang": q["lang"], "category": q.get("category"), "history": q.get("history"),
             "answerable": q["answerable"], "expected_docs": [e["doc"] for e in q["expected"]],
             "answer_facts": q.get("answer_facts"), "forbidden": q.get("forbidden"), **got, "checks": checks}

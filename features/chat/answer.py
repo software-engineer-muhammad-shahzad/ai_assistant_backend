@@ -27,7 +27,7 @@ import sys
 import time
 from collections.abc import Iterator
 
-from backend.core import budget, llm
+from backend.core import budget, llm, prompts
 from backend.core.config import settings
 from backend.features.chat import condense, docqa, followups, records, sources as source_selection, translate
 from backend.core.embeddings import EmbeddingError
@@ -95,12 +95,7 @@ def fit_messages(question: str, chunks: list[dict], history: list[dict], english
 
 NOT_FOUND = "I could not find this in the approved documents."
 
-SYSTEM_PROMPT = (
-    "You are a safety assistant for an organization. Answer ONLY from the provided "
-    "context. If the answer is not in the context, say you could not find it in the "
-    "approved documents. Be clear and practical. Use bullet points for steps. "
-    "Do not invent procedures, numbers or regulations."
-)
+SYSTEM_PROMPT = prompts.load("answer.txt")      # backend/prompts/answer.txt; a missing file stops the server at start-up
 
 
 KIND_NOT_FOUND_RULE = {

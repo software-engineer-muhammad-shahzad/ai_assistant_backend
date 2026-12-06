@@ -52,6 +52,7 @@ def test_the_model_gets_the_numbered_context_and_the_question(docs, fake_llm):
     call = fake_llm.calls[0]
     system, user = call["messages"][0]["content"], call["messages"][-1]["content"]
     assert system.startswith(answer.SYSTEM_PROMPT) and "Answer ONLY from the provided context" in system
+    assert "Answer only what was asked" in system and "such as the cause of an incident" in system      # the A2 rule
     assert "[1] near_miss.txt, page 1" in user and "Corrective action" in user and f"Question: {QUESTION}" in user
     assert "other.txt" not in user                                                    # only the chunks that were chosen
     assert call["stream"] is True and call["options"]["temperature"] == 0.2 and call["options"]["num_ctx"] == settings.chat_num_ctx
@@ -441,3 +442,14 @@ def test_the_search_route_finds_chunks_without_an_answer(admin_client, docs, fak
     assert first["file_name"] == "near_miss.txt" and first["similarity"] == first["vector_similarity"]
     assert {"vector_rank", "keyword_score", "rrf_score"} <= set(first) and "embed" in body["timings_ms"]
     assert admin_client.get("/api/search?q=x").status_code == 422 and admin_client.get("/api/search?q=abc&mode=bad").status_code == 422
+
+
+def test_the_answer_prompt_is_a_file_and_narrowed_selections_keep_the_rule():
+    from backend.core import prompts
+    text = prompts.load("answer.txt")
+    assert text == answer.SYSTEM_PROMPT and "Answer only what was asked" in text
+    assert "If the answer is not in the context, say you could not find it in the approved documents. " in text   # system_prompt() swaps it
+    for kind in ("single", "selected", "mine", "knowledge"):
+        narrowed = answer.system_prompt(kind, "a.pdf")
+        assert "say you could not find it in the approved documents" not in narrowed
+        assert "Answer only what was asked" in narrowed and "Do not invent" in narrowed
