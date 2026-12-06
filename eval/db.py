@@ -21,7 +21,7 @@ from pathlib import Path
 
 from backend.eval import config
 
-TABLES = ("user_permissions", "example_questions", "example_removed", "audit_log", "chat_messages", "chat_sessions", "document_chunks", "documents",
+TABLES = ("login_sessions", "user_permissions", "example_questions", "example_removed", "audit_log", "chat_messages", "chat_sessions", "document_chunks", "documents",
           "app_users", "departments")
 SQL_DIR = Path(config.BACKEND_DIR) / "sql" / "postgres"
 REFUSAL = "REFUSED by the evaluation: it may only use its own database"

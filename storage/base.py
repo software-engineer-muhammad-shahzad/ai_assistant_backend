@@ -262,6 +262,15 @@ class UserStore(ABC):
     @abstractmethod
     def count_other_active_admins(self, exclude_user_id: int, now: datetime) -> int: ...
 
+    @abstractmethod
+    def history(self, user_id: int, username: str) -> dict:
+        """What ties a user to the rest of the data: {"chats", "uploads", "grants", "audit", "created_users"} (counts).
+        "audit" counts events the user did and events done to the user other than the creation."""
+
+    @abstractmethod
+    def delete(self, user_id: int) -> bool:
+        """Really delete the user row (only for a user with no history; the audit log keeps its rows)."""
+
 
 USER_FIELDS = (
     "user_id", "username", "first_name", "last_name", "employee_no", "department_id",
@@ -269,6 +278,27 @@ USER_FIELDS = (
     "password_changed_at", "failed_attempts", "locked_until", "account_expires_at",
     "created_by", "created_at", "updated_at", "last_login_at", "notes",
 )
+
+
+class SessionStore(ABC):
+    """One row per login (table login_sessions): when the session was last used. Times are naive UTC."""
+
+    @abstractmethod
+    def create(self, session_id: str, user_id: int, now: datetime) -> None:
+        """Start a session (and forget the sessions that ended long ago)."""
+
+    @abstractmethod
+    def touch(self, session_id: str, user_id: int, now: datetime, cutoff: datetime | None, record: bool) -> str:
+        """Check a session: "ok", "missing" (unknown, ended or another user's) or "idle" (last activity before
+        `cutoff`; the session is ended). When "ok" and `record` is true the last activity becomes `now`."""
+
+    @abstractmethod
+    def end(self, session_id: str) -> bool:
+        """End one session. True when it existed."""
+
+    @abstractmethod
+    def end_for_user(self, user_id: int) -> int:
+        """End every session of a user (deactivated, password changed). Returns how many."""
 
 
 class DepartmentStore(ABC):
@@ -539,6 +569,7 @@ class Storage:
     documents: DocumentStore
     chunks: ChunkSearch
     users: UserStore
+    sessions: SessionStore
     departments: DepartmentStore
     permissions: PermissionStore
     audit: AuditStore

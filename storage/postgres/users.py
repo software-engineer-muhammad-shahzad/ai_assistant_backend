@@ -167,3 +167,21 @@ class PostgresUserStore(UserStore):
                 "SELECT COUNT(*) FROM app_users WHERE role = 'ADMIN' AND is_active "
                 "AND (account_expires_at IS NULL OR account_expires_at > %s) AND user_id <> %s",
                 (now, exclude_user_id)).fetchone()[0])
+
+    def history(self, user_id, username) -> dict:
+        with transaction() as conn:
+            def one(sql, *params):
+                return int(conn.execute(sql, params).fetchone()[0])
+            return {
+                "chats": one("SELECT COUNT(*) FROM chat_sessions WHERE user_id = %s", user_id),
+                "uploads": one("SELECT COUNT(*) FROM documents WHERE owner_user = %s", username),
+                "grants": one("SELECT COUNT(*) FROM user_permissions WHERE user_id = %s OR granted_by = %s OR revoked_by = %s",
+                              user_id, user_id, user_id),
+                "audit": one("SELECT COUNT(*) FROM audit_log WHERE user_id = %s OR (target_type = 'USER' AND target_id = %s "
+                             "AND action <> 'USER_CREATED')", user_id, str(user_id)),
+                "created_users": one("SELECT COUNT(*) FROM app_users WHERE created_by = %s", user_id),
+            }
+
+    def delete(self, user_id) -> bool:
+        with transaction() as conn:
+            return conn.execute("DELETE FROM app_users WHERE user_id = %s", (user_id,)).rowcount > 0

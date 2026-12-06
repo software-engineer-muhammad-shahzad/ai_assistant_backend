@@ -78,7 +78,7 @@ def test_disabled_and_expired_accounts_cannot_log_in(make_user, anon):
     from backend.features.users import service as users
     users.update_user(users.get_with_hash("e1001")[0].user_id, is_active=False)
     r = anon.post("/api/auth/login", json={"username": "e1001", "password": "UserPass12345"})
-    assert r.status_code == 403 and "disabled" in r.json()["detail"]
+    assert r.status_code == 403 and "deactivated" in r.json()["detail"]
     # a wrong password on a disabled account does not reveal that it is disabled
     r = anon.post("/api/auth/login", json={"username": "e1001", "password": "wrong-pass-1"})
     assert r.status_code == 401
@@ -182,8 +182,11 @@ def test_a_forged_or_expired_cookie_is_not_accepted(make_user, app):
     person = make_user("e1001")
     forged = TestClient(app, cookies={COOKIE: "not.a.token"})
     assert forged.get("/api/auth/me").status_code == 401
-    old = tokens.create_token(person.user.user_id, "e1001")
+    from backend.features.auth import sessions
+    old = tokens.create_token(person.user.user_id, "e1001", session_id=sessions.start(person.user.user_id))
     assert TestClient(app, cookies={COOKIE: old}).get("/api/auth/me").status_code == 200
+    no_session = tokens.create_token(person.user.user_id, "e1001")          # a token that has no login session behind it
+    assert TestClient(app, cookies={COOKIE: no_session}).get("/api/auth/me").status_code == 401
     other = tokens.jwt.encode({"sub": str(person.user.user_id), "scope": "full", "iat": 1, "ts": 1.0, "exp": 9999999999},
                               "a-different-secret-key-of-32-characters!!", algorithm="HS256")
     assert TestClient(app, cookies={COOKIE: other}).get("/api/auth/me").status_code == 401

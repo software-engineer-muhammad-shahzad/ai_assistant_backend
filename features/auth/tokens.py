@@ -24,6 +24,7 @@ class TokenData:
     user_id: int
     scope: str
     issued_at: float    # seconds since 1970 (UTC), with fractions
+    session_id: str | None = None    # the login_sessions row of this login
 
 
 def lifetime_seconds(scope: str) -> int:
@@ -32,12 +33,13 @@ def lifetime_seconds(scope: str) -> int:
     return int(settings.token_hours * 3600)
 
 
-def create_token(user_id: int, username: str, scope: str = FULL) -> str:
+def create_token(user_id: int, username: str, scope: str = FULL, session_id: str | None = None) -> str:
     now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user_id),
         "username": username,
         "scope": scope,
+        "sid": session_id,
         "iat": now,
         "ts": now.timestamp(),   # exact issue time (iat is whole seconds only)
         "exp": now + timedelta(seconds=lifetime_seconds(scope)),
@@ -54,6 +56,6 @@ def read_token(token: str) -> TokenData | None:
         scope = payload.get("scope", FULL)
         if scope not in (FULL, PASSWORD_CHANGE):
             return None
-        return TokenData(int(payload["sub"]), scope, float(payload["ts"]))
+        return TokenData(int(payload["sub"]), scope, float(payload["ts"]), payload.get("sid"))
     except (jwt.PyJWTError, ValueError, TypeError):
         return None

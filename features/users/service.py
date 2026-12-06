@@ -67,6 +67,15 @@ def list_users(
     return items, total
 
 
+def history(user: User) -> dict:
+    """What ties the user to other data (chats, uploads, permissions, audit entries, users created by them)."""
+    return storage().users.history(user.user_id, user.username)
+
+
+def delete(user_id: int) -> bool:
+    return storage().users.delete(user_id)
+
+
 def counts(user: User) -> dict:
     """Question / upload counts for one user."""
     questions, uploads = storage().users.counts(user.user_id, user.username)

@@ -14,6 +14,8 @@ from datetime import timezone
 
 from fastapi import Depends, HTTPException, Request
 
+from backend.features.audit.service import audit
+from backend.features.auth import sessions
 from backend.features.auth.tokens import COOKIE_NAME, FULL, TokenData, read_token
 from backend.features.permissions import service as permissions_service
 from backend.features.users import service as user_service
@@ -30,6 +32,18 @@ def _session(request: Request) -> tuple[User, TokenData]:
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"Database error: {exc}")
     if user is None or not user.is_active or user.is_expired:
+        raise HTTPException(status_code=401, detail="Not logged in.")
+    if data.session_id is None:
+        raise HTTPException(status_code=401, detail="Not logged in.")      # a login from before sessions: log in again
+    try:
+        # a request counts as activity, except the browser's own background checks (X-Passive: 1)
+        state = sessions.check(data.session_id, user.user_id, record=request.headers.get("x-passive") != "1")
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Database error: {exc}")
+    if state == "idle":
+        audit(request, user, "LOGOUT_IDLE", "USER", user.user_id, True, {"by": "server"})
+        raise HTTPException(status_code=401, detail="You were logged out because of inactivity.")
+    if state != "ok":
         raise HTTPException(status_code=401, detail="Not logged in.")
     if user.password_changed_at is not None:
         changed = user.password_changed_at.replace(tzinfo=timezone.utc).timestamp()

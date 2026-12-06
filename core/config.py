@@ -144,6 +144,8 @@ class Settings:
         "true",
         "yes",
     )
+    # Logged out after this many minutes without activity (0 = never); the server enforces it (login_sessions table)
+    idle_timeout_minutes: float = float(os.getenv("IDLE_TIMEOUT_MINUTES", "5"))
     # The short login given to a user who must change the password first
     limited_token_minutes: float = float(os.getenv("LIMITED_TOKEN_MINUTES", "15"))
     # Only true behind your own reverse proxy: take the client IP from X-Forwarded-For
@@ -229,6 +231,9 @@ if "*" in settings.cors_origins:
     raise RuntimeError(
         "CORS_ORIGINS must list explicit origins, not '*' (login cookie)."
     )
+
+if settings.idle_timeout_minutes < 0:
+    raise RuntimeError("IDLE_TIMEOUT_MINUTES cannot be negative (0 = never log out for inactivity).")
 
 ANSWER_LANGUAGES = ("english", "same_as_question")
 if settings.answer_language not in ANSWER_LANGUAGES:

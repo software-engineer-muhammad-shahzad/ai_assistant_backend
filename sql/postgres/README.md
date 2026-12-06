@@ -38,6 +38,7 @@ Run from `D:\ai_assitant`. `psql` is in `C:\Program Files\PostgreSQL\19\bin` (ad
 | 8 | `08_more_suggestions.sql` | `chat_messages.more_rounds` ("What else can I ask?") |
 | 9 | `09_example_questions.sql` | `example_questions` (welcome-screen examples written from the knowledge base) |
 | 10 | `10_example_management.sql` | example questions: source, verified, hidden/shown, general questions, `example_removed` (removed questions are remembered) |
+| 11 | `11_login_sessions.sql` | `login_sessions` (last activity of every login: the server-side idle logout) |
 
 ```powershell
 cd D:\ai_assitant

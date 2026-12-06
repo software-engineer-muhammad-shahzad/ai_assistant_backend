@@ -60,7 +60,7 @@ class LocalAuthProvider(AuthProvider):
 
         # Only reached with the right password, so saying more is safe.
         if not user.is_active:
-            raise AuthError("This account is disabled. Ask an administrator.", 403, "disabled", **who)
+            raise AuthError("This account is deactivated. Ask an administrator.", 403, "disabled", **who)
         if user.is_expired:
             raise AuthError("This account has expired. Ask an administrator.", 403, "expired", **who)
 

@@ -21,12 +21,14 @@ def build_storage() -> Storage:
     from backend.storage.postgres.health import PostgresHealth
     from backend.storage.postgres.monitor import PostgresStorageMonitor
     from backend.storage.postgres.permissions import PostgresPermissionStore
+    from backend.storage.postgres.sessions import PostgresSessionStore
     from backend.storage.postgres.users import PostgresUserStore
 
     return Storage(
         documents=PostgresDocumentStore(),
         chunks=PostgresChunkSearch(),
         users=PostgresUserStore(),
+        sessions=PostgresSessionStore(),
         departments=PostgresDepartmentStore(),
         permissions=PostgresPermissionStore(),
         audit=PostgresAuditStore(),

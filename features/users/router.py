@@ -12,7 +12,7 @@ from backend.core.http import Paging, db_call, page_of, paging
 from backend.core.timeutil import to_utc_naive, utcnow
 from backend.features.audit import service as audit_log
 from backend.features.audit.service import audit
-from backend.features.auth import passwords
+from backend.features.auth import passwords, sessions
 from backend.features.auth.deps import require_admin
 from backend.features.auth.provider import get_provider
 from backend.features.departments import service as dept_service
@@ -114,7 +114,9 @@ def list_users(
 def get_user(user_id: int, _: User = Depends(require_admin)) -> dict:
     user = target_user(user_id)
     grant = _db(permissions_service.active_grant, user_id)
-    return {"user": user.public(), **_db(user_service.counts, user), "active_permission": grant}
+    history = _db(user_service.history, user)
+    return {"user": user.public(), **_db(user_service.counts, user), "active_permission": grant,
+            "history": history, "can_delete": not any(history.values())}
 
 
 @router.get("/{user_id}/activity")
@@ -212,6 +214,8 @@ def update_user(user_id: int, body: UpdateUserRequest, request: Request,
         audit(request, admin, "ROLE_CHANGED", "USER", user_id, True,
               {"from": target.role, "to": effective["role"]})
     if "is_active" in effective:
+        if not effective["is_active"]:
+            _db(sessions.end_all, user_id)
         audit(request, admin, "USER_ENABLED" if effective["is_active"] else "USER_DISABLED", "USER", user_id)
     profile = [f for f in effective if f in PROFILE_FIELDS]
     if profile:
@@ -225,6 +229,8 @@ def _set_active(user_id: int, active: bool, request: Request, admin: User) -> di
                       new_expires=target.account_expires_at)
     if target.is_active != active:
         target = _db(user_service.update_user, user_id, is_active=active)
+        if not active:
+            _db(sessions.end_all, user_id)      # a person who is logged in is logged out at the next request
         audit(request, admin, "USER_ENABLED" if active else "USER_DISABLED", "USER", user_id)
     return {"user": target.public()}
 
@@ -237,6 +243,30 @@ def disable_user(user_id: int, request: Request, admin: User = Depends(require_a
 @router.post("/{user_id}/enable")
 def enable_user(user_id: int, request: Request, admin: User = Depends(require_admin)) -> dict:
     return _set_active(user_id, True, request, admin)
+
+
+@router.delete("/{user_id}")
+def delete_user(user_id: int, request: Request, admin: User = Depends(require_admin)) -> dict:
+    """A real delete, only for a user with no history at all (created by mistake). Everybody else is deactivated:
+    their chats, uploads and audit entries stay. The audit log keeps its rows (it has no link to the users table)."""
+    target = target_user(user_id)
+    if target.user_id == admin.user_id:
+        raise HTTPException(status_code=400, detail="You cannot delete your own account.")
+    _guard_last_admin(target, admin, new_role="USER", new_active=False, new_expires=None)
+    history = _db(user_service.history, target)
+    if any(history.values()):
+        parts = [f"{n} {label}" for key, label in (("chats", "chat(s)"), ("uploads", "upload(s)"), ("grants", "permission record(s)"),
+                                                   ("audit", "audit entr(ies)"), ("created_users", "user(s) created by them"))
+                 if (n := history[key])]
+        audit(request, admin, "USER_DELETED", "USER", user_id, False, {"employee_no": target.employee_no, "history": history})
+        raise HTTPException(status_code=409, detail=f"{target.full_name} has history ({', '.join(parts)}) and cannot be deleted. "
+                                                    "Deactivate the user instead: their data and the audit log stay.")
+    _db(sessions.end_all, user_id)
+    if not _db(user_service.delete, user_id):
+        raise HTTPException(status_code=404, detail="User not found.")
+    audit(request, admin, "USER_DELETED", "USER", user_id, True,
+          {"employee_no": target.employee_no, "name": target.full_name, "role": target.role})
+    return {"deleted": True}
 
 
 @router.post("/{user_id}/unlock")
@@ -260,6 +290,7 @@ def reset_password(user_id: int, request: Request, body: ResetPasswordRequest | 
     if problem:
         raise HTTPException(status_code=422, detail=problem)
     _db(user_service.set_password, user_id, passwords.hash_password(password), True)
+    _db(sessions.end_all, user_id)
     audit(request, admin, "PASSWORD_RESET", "USER", user_id)
     result: dict = {"reset": True, "user": target_user(user_id).public()}
     if given is None:
