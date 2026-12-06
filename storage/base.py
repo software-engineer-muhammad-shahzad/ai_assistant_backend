@@ -479,6 +479,47 @@ class StorageMonitor(ABC):
         the keyword-search index."""
 
 
+class ExampleStore(ABC):
+    """The example questions of the welcome screen (written from the knowledge-base documents, see features/examples)."""
+
+    @abstractmethod
+    def sample_chunks(self, doc_id: int, count: int, min_chars: int = 200) -> list[str]:
+        """`count` chunk texts spread evenly over the document (short chunks are skipped)."""
+
+    @abstractmethod
+    def replace(self, doc_id: int, items: list[dict]) -> int:
+        """Make `items` ({question, language, score}) the questions of this document. Returns how many."""
+
+    @abstractmethod
+    def all_questions(self, exclude_doc: int | None = None) -> list[str]:
+        """Every stored question (of the other documents when `exclude_doc` is given)."""
+
+    @abstractmethod
+    def doc_ids_with_questions(self) -> set[int]: ...
+
+    @abstractmethod
+    def documents_without_questions(self) -> list[dict]:
+        """READY knowledge documents with no question yet: [{doc_id, file_name}]."""
+
+    @abstractmethod
+    def active_for_welcome(self) -> list[dict]:
+        """The active questions of READY knowledge documents: [{id, doc_id, text}]."""
+
+    @abstractmethod
+    def pool(self) -> list[dict]:
+        """For the admin page: one row per question (id None for a document without any) with the document's name."""
+
+    @abstractmethod
+    def get(self, question_id: int) -> dict | None: ...
+
+    @abstractmethod
+    def delete(self, question_id: int) -> bool: ...
+
+    @abstractmethod
+    def document(self, doc_id: int) -> dict | None:
+        """{file_name, source_type, status} of a document, or None."""
+
+
 @dataclass
 class Storage:
     """Everything the application needs from its database. Get it with backend.storage.storage()."""
@@ -491,3 +532,4 @@ class Storage:
     chats: ChatStore
     health: DatabaseHealth
     monitor: StorageMonitor
+    examples: ExampleStore

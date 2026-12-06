@@ -12,6 +12,7 @@ from pathlib import Path
 
 from backend.core.config import settings
 from backend.features.documents.ingestion.pipeline import ingest_file
+from backend.features.examples import service as examples
 from backend.storage import storage
 
 _jobs: queue.Queue = queue.Queue()
@@ -49,6 +50,11 @@ def _run() -> None:
                 f"[ingest] {result.file_name}: {result.status} - {result.message}",
                 flush=True,
             )
+            if result.status == "INDEXED" and result.doc_id is not None and source_type == "KNOWLEDGE":
+                try:
+                    examples.schedule(result.doc_id)     # the example questions are written in the background, after indexing
+                except Exception as exc:
+                    print(f"[examples] could not queue {result.file_name}: {exc}", flush=True)
         except Exception as exc:  # the worker must never die
             print(f"[ingest] unexpected error for {path}: {exc}", flush=True)
         finally:

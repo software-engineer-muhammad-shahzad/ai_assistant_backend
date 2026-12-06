@@ -7,7 +7,7 @@ from pathlib import Path
 SQL_DIR = Path(__file__).resolve().parents[1] / "sql" / "postgres"
 HOST = "127.0.0.1"
 DATABASE = "test_safety_ai"
-TABLES = ("user_permissions", "audit_log", "chat_messages", "chat_sessions", "document_chunks", "documents",
+TABLES = ("user_permissions", "example_questions", "audit_log", "chat_messages", "chat_sessions", "document_chunks", "documents",
           "app_users", "departments")
 
 
@@ -34,7 +34,7 @@ def create_test_database(port: int) -> None:
     with connect(port, DATABASE, "postgres") as admin:
         admin.execute("CREATE EXTENSION IF NOT EXISTS vector")
     with connect(port, DATABASE, "safety_app") as app:
-        for script in sorted(SQL_DIR.glob("0[1-8]_*.sql")):
+        for script in sorted(SQL_DIR.glob("0[1-9]_*.sql")):
             app.execute(script.read_text(encoding="utf-8"))
 
 

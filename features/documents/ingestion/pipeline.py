@@ -28,6 +28,7 @@ class IngestResult:
     status: str             # "INDEXED", "SKIPPED" or "FAILED"
     chunks: int
     message: str
+    doc_id: int | None = None      # the document (set when it was indexed)
 
 
 def file_sha256(path: Path) -> str:
@@ -104,7 +105,7 @@ def ingest_file(
         storage().documents.finish_ingest(doc_id, len(pages), chunks, vectors)
 
         return IngestResult(file_name, "INDEXED", len(chunks),
-                            f"Indexed {len(pages)} pages into {len(chunks)} chunks.")
+                            f"Indexed {len(pages)} pages into {len(chunks)} chunks.", doc_id)
 
     except Exception as exc:
         # 7. Keep the row, mark it FAILED and store why.

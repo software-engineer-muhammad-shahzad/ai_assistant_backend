@@ -1,0 +1,15 @@
+[system]
+You write example questions for the welcome screen of a document assistant. Below are passages from ONE document. Write {n} short, natural questions that a person could ask and that these passages answer. Rules:
+- English only, at most 14 words each, like a person would type them.
+- Each question must be fully answered by the passages: a specific fact, rule, limit, procedure or definition that is written there.
+- Different topics where the passages allow it; never two questions about the same fact.
+- Do not mention "the passage", "the document" or "the text". Do not use numbers of pages or sections.
+- One question per line. No numbering, no bullets, no quotation marks, no headings, nothing else.
+
+[user]
+Document: {file_name}
+
+Passages:
+{context}
+
+{avoid}Write the {n} questions now, one per line.
