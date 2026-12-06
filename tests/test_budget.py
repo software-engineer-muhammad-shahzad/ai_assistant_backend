@@ -62,7 +62,7 @@ def test_a_prompt_that_fits_is_not_changed(capsys):
 
 def test_the_oldest_history_goes_first(capsys):
     chunks = [chunk(1, PROSE[:900], 0.03), chunk(2, PROSE[:900], 0.02)]
-    history = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"message {i} " + "x" * 1400} for i in range(6)]
+    history = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"message {i} " + "x" * 2000} for i in range(6)]
     messages, used = answer.fit_messages("what is the rule?", chunks, history)
     assert fits(messages) and used == chunks                                         # every chunk is kept
     kept = [m["content"] for m in messages[1:-1]]

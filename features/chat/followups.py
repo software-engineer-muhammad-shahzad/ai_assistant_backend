@@ -35,6 +35,7 @@ TAGS = ("<followups>", "</followups>")
 _ANY = re.compile(r"<\s*/?\s*followups\s*>", re.I)   # opening, or a stray closing tag
 _CLOSE = re.compile(r"<\s*/\s*followups\s*>", re.I)
 
+NEAR_DUPLICATE = 0.5    # word overlap from which a new suggestion counts as a repeat of one already shown
 MAX_WORDS = 12          # asked of the model, per question
 ACCEPT_WORDS = 18       # a small model often writes 13-16 words; only longer ones are dropped
 MAX_CHARS = 160
@@ -160,14 +161,15 @@ class BlockFilter:
 # ------------------------------------------------------------------ cleaning the questions
 
 def _words(text: str) -> set[str]:
-    return set(re.findall(r"\w+", text.lower()))
+    """The words of a text, a plural "s" dropped (acid / acids are the same word)."""
+    return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in re.findall(r"\w+", text.lower())}
 
 
-def _too_similar(a: str, b: str) -> bool:
+def _too_similar(a: str, b: str, threshold: float = 0.8) -> bool:
     wa, wb = _words(a), _words(b)
     if not wa or not wb:
         return False
-    return len(wa & wb) / len(wa | wb) >= 0.8
+    return len(wa & wb) / len(wa | wb) >= threshold
 
 
 def _plain(line: str) -> str:
@@ -175,7 +177,9 @@ def _plain(line: str) -> str:
     return _BULLET.sub("", line).strip().strip("\"'`*_“”‘’ ")
 
 
-def _clean_questions(lines: list[str], user_question: str) -> list[str]:
+def clean_suggestions(lines: list[str], avoid: list[str], limit: int) -> list[str]:
+    """Questions from model lines: no numbering, no placeholders, not too long, not copied from the prompt example, and none
+    that repeats (or nearly repeats) one of `avoid` or an earlier kept question. At most `limit`."""
     questions: list[str] = []
     for raw in lines:
         q = _plain(raw)
@@ -185,12 +189,16 @@ def _clean_questions(lines: list[str], user_question: str) -> list[str]:
             continue
         if any(q.lower() == e.lower() for e in EXAMPLE_QUESTIONS):
             continue                            # copied from the example in the prompt
-        if _too_similar(q, user_question) or any(_too_similar(q, kept) for kept in questions):
+        if any(_too_similar(q, old, NEAR_DUPLICATE) for old in avoid) or any(_too_similar(q, kept) for kept in questions):
             continue
         questions.append(q)
-        if len(questions) >= settings.followup_suggestions:
+        if len(questions) >= limit:
             break
     return questions
+
+
+def _clean_questions(lines: list[str], user_question: str) -> list[str]:
+    return clean_suggestions(lines, [user_question], settings.followup_suggestions or 5)    # (5: old answers are cleaned even when the feature is off)
 
 
 def parse(block: str, user_question: str = "") -> list[str]:
@@ -256,6 +264,11 @@ def finalize(block: BlockFilter, user_question: str = "") -> tuple[str, list[str
         return clean, questions
     except Exception:
         return shown, []
+
+
+def not_found_answer(text: str) -> bool:
+    """True for a "not found" answer (English or Urdu): it gets no suggestions."""
+    return _NOT_FOUND in text.lower() or any(p in text for p in _NOT_FOUND_UR) or "do not mention" in text.lower()         or "does not mention" in text.lower()
 
 
 def clean_message(text: str) -> str:

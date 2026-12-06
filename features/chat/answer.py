@@ -29,7 +29,7 @@ from collections.abc import Iterator
 
 from backend.core import budget, llm, prompts
 from backend.core.config import settings
-from backend.features.chat import condense, docqa, followups, language, records, scopes, sources as source_selection, translate
+from backend.features.chat import condense, docqa, followups, language, records, scopes, sources as source_selection, suggest, translate
 from backend.core.embeddings import EmbeddingError
 from backend.features.search.selection import Selection, select_chunks
 
@@ -174,8 +174,6 @@ def build_messages(
     system = system_prompt(kind, file_name)
     if non_english and english_query:
         user_message += f"\n(The same question in English: {english_query})"
-    system += followups.instruction()
-    user_message += followups.reminder()
     return [
         {"role": "system", "content": system},
         *_clean_history(history),
@@ -299,7 +297,7 @@ def _regenerate(question: str, chunks: list[dict], history: list[dict], tr: tran
         for text in stream:
             block.feed(text)
         block.finish()
-        return followups.finalize(block, question) if followups.enabled() else (block.text, [])
+        return block.text
     except Exception as exc:
         _log(f"[chat] WARNING: the regeneration for the language failed: {exc}")
         return None
@@ -314,7 +312,7 @@ def _regenerate(question: str, chunks: list[dict], history: list[dict], tr: tran
 
 def stream_answer(
     question: str, history: list[dict] | None = None, owner_user: str | None = None,
-    plan: source_selection.Plan | None = None,
+    plan: source_selection.Plan | None = None, shown: list[str] | None = None,
 ) -> Iterator[dict]:
     """Search the documents the user selected ("Search in"), then stream the model's answer as events."""
     question = question.strip()
@@ -446,9 +444,7 @@ def stream_answer(
         tail = block.finish()
         if tail:
             yield {"type": "token", "text": tail}
-        # Suggestions written as normal text can only be recognised now. They are removed from the answer: the browser
-        # replaces the streamed text with the cleaned one.
-        clean, questions = followups.finalize(block, question) if followups.enabled() else (block.text, [])
+        clean = block.text
         # Safety net: the finished answer must be in the language of the question. A mismatch is regenerated ONCE with a
         # stronger instruction (never in a loop); the browser then replaces the streamed text with the new answer.
         replaced = False
@@ -458,17 +454,19 @@ def stream_answer(
             again = _regenerate(question, chunks, history or [], tr, plan, wanted)
             if again is None:
                 _log("[chat] the regenerated answer failed: the first answer stays")
-            elif language.mismatch(wanted, again[0]):
+            elif language.mismatch(wanted, again):
                 _log("[chat] the regenerated answer is still in the wrong language: the first answer stays")
             else:
                 _log("[chat] the regenerated answer has the right language: it replaces the first one")
-                (clean, questions), replaced = again, True
-        if replaced or clean != block.text:
-            if not replaced:
-                _log("[chat] suggestions found inside the answer text: removed from the answer")
+                clean, replaced = again, True
+        if replaced:
             yield {"type": "final_answer", "text": clean}
-        if followups.enabled():
-            _log(f"[chat] follow-up suggestions: {questions if questions else 'none'}")
+        # The suggestions come from their own short call (a little randomness, the passages of this answer, never a repeat of
+        # one already shown in the chat). A "not found" answer gets none.
+        if followups.enabled() and not followups.not_found_answer(clean):
+            started_at = time.perf_counter()
+            questions = suggest.normal(question, clean, [c["chunk_text"] for c in chunks], shown or [], wanted == language.URDU)
+            _log(f"[chat] follow-up suggestions ({time.perf_counter() - started_at:.1f} s): {questions if questions else 'none'}")
             if questions:
                 yield {"type": "followups", "questions": questions}
         yield {"type": "done"}

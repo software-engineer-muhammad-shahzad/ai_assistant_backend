@@ -34,7 +34,7 @@ def create_test_database(port: int) -> None:
     with connect(port, DATABASE, "postgres") as admin:
         admin.execute("CREATE EXTENSION IF NOT EXISTS vector")
     with connect(port, DATABASE, "safety_app") as app:
-        for script in sorted(SQL_DIR.glob("0[1-7]_*.sql")):
+        for script in sorted(SQL_DIR.glob("0[1-8]_*.sql")):
             app.execute(script.read_text(encoding="utf-8"))
 
 

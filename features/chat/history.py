@@ -8,6 +8,7 @@ from datetime import datetime
 
 from fastapi import HTTPException
 
+from backend.core.config import settings
 from backend.core.timeutil import iso, utcnow
 from backend.features.archives import files as archive_files
 from backend.features.chat.sources import sanitize as sources_sanitize
@@ -83,19 +84,28 @@ def source_references(sources: list[dict]) -> list[dict]:
 def save_turn(session_id: int, question: str, asked_at: datetime, answer: str, search_query: str | None,
               sources: list[dict], followups: list[str], answer_found: bool, model: str,
               search_in: dict | None = None, search_used: str | None = None) -> int:
+    """save_turn_ids() for the callers that only need the id of the question."""
+    return save_turn_ids(session_id, question, asked_at, answer, search_query, sources, followups, answer_found, model,
+                         search_in, search_used)[0]
+
+
+def save_turn_ids(session_id: int, question: str, asked_at: datetime, answer: str, search_query: str | None,
+                  sources: list[dict], followups: list[str], answer_found: bool, model: str,
+                  search_in: dict | None = None, search_used: str | None = None) -> tuple[int, int | None]:
     """Save the question and (if there is any text) the cleaned answer: no thinking text, no followups block.
     `search_query` (the English meaning of an Urdu / mixed question) goes with the question and is shown to the user.
     `search_used` (what the search really received, e.g. the rewritten follow-up) goes with the ANSWER and is never shown
     to normal users; the review of a thumbs-down answer can read it.
-    Returns the id of the saved question (the audit log refers to it)."""
+    Returns (the id of the saved question (the audit log refers to it), the id of the saved answer or None)."""
     chats = storage().chats
     question_id = chats.add_message(session_id, "user", question, asked_at, search_query=search_query,
                                     search_in=search_in)
+    answer_id = None
     if answer.strip():
-        chats.add_message(session_id, "assistant", answer, utcnow(), used_sources=source_references(sources),
-                          other_sources=[], followups=followups or None, answer_found=answer_found, model=model,
-                          search_in=search_in, search_query=search_used)
-    return question_id
+        answer_id = chats.add_message(session_id, "assistant", answer, utcnow(), used_sources=source_references(sources),
+                                      other_sources=[], followups=followups or None, answer_found=answer_found, model=model,
+                                      search_in=search_in, search_query=search_used)
+    return question_id, answer_id
 
 
 def lookup_questions(message_ids: list[int]) -> dict[int, str]:
@@ -129,11 +139,19 @@ def _source_out(ref: dict, texts: dict[int, str]) -> dict:
     return {"file_name": ref.get("file_name"), "page": ref.get("page_number", ref.get("page")), "text": text}
 
 
+def more_left(m: dict) -> int:
+    """How many more times "What else can I ask?" may be used under this answer (0 = no button): only an answer that was
+    found in the documents (it has passages to ask about) and still has rounds left."""
+    if m["role"] != "assistant" or not m["answer_found"] or not [s for s in m["used_sources"] or [] if s.get("chunk_id") is not None]:
+        return 0
+    return max(0, settings.more_suggestions_max_rounds - int(m.get("more_rounds") or 0))
+
+
 def _message_out(m: dict, texts: dict[int, str]) -> dict:
     return {"id": m["message_id"], "role": m["role"], "content": m["content"] or "",
             "search_query": m["search_query"], "sources": [_source_out(s, texts) for s in m["used_sources"] or []],
             "other_sources": m["other_sources"] or [], "followups": m["followups"] or [],
-            "answer_found": m["answer_found"], "model": m["model"], "created_at": iso(m["created_at"]),
+            "more_left": more_left(m), "answer_found": m["answer_found"], "model": m["model"], "created_at": iso(m["created_at"]),
             "search_in": m["search_in"], "searched_in": (m["search_in"] or {}).get("label")}
 
 

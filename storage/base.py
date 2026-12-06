@@ -415,6 +415,14 @@ class ChatStore(ABC):
         """All messages, oldest first."""
 
     @abstractmethod
+    def get_message(self, session_id: int, message_id: int) -> dict | None:
+        """One message of the session (None when there is no such message in it)."""
+
+    @abstractmethod
+    def add_more_followups(self, session_id: int, message_id: int, questions: list[str], rounds: int) -> bool:
+        """Append `questions` to the message's followups and set its more_rounds to `rounds` ("What else can I ask?")."""
+
+    @abstractmethod
     def recent_messages(self, session_id: int, count: int) -> list[dict]:
         """The last `count` messages, oldest first."""
 

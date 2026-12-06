@@ -16,7 +16,7 @@ from backend.storage.postgres.connection import transaction
 DELETE_BATCH = 2000          # chats per DELETE statement of the archive delete (all batches: one transaction)
 
 _MESSAGE_FIELDS = ("message_id", "role", "content", "search_query", "used_sources", "other_sources",
-                   "followups", "answer_found", "model", "created_at", "scope", "scope_file_name", "search_in")
+                   "followups", "answer_found", "model", "created_at", "scope", "scope_file_name", "search_in", "more_rounds")
 _SESSION_COLUMNS = "session_id, title, created_at, updated_at, attached_file_name, search_in"
 
 
@@ -108,6 +108,19 @@ class PostgresChatStore(ChatStore):
             rows = conn.execute(f"SELECT {', '.join(_MESSAGE_FIELDS)} FROM chat_messages WHERE session_id = %s "
                                 "ORDER BY created_at, message_id", (session_id,)).fetchall()
         return [_message(r) for r in rows]
+
+    def get_message(self, session_id, message_id) -> dict | None:
+        with transaction() as conn:
+            row = conn.execute(f"SELECT {', '.join(_MESSAGE_FIELDS)} FROM chat_messages WHERE session_id = %s AND message_id = %s",
+                               (session_id, message_id)).fetchone()
+        return _message(row) if row else None
+
+    def add_more_followups(self, session_id, message_id, questions, rounds) -> bool:
+        with transaction() as conn:
+            return conn.execute(
+                "UPDATE chat_messages SET followups = COALESCE(followups, '[]'::jsonb) || %s, more_rounds = %s "
+                "WHERE session_id = %s AND message_id = %s AND role = 'assistant'",
+                (Jsonb(list(questions)), int(rounds), session_id, message_id)).rowcount > 0
 
     def recent_messages(self, session_id, count) -> list[dict]:
         with transaction() as conn:

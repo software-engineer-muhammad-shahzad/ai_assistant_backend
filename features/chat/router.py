@@ -39,7 +39,7 @@ from backend.core.config import settings
 from backend.core.http import db_call
 from backend.core.timeutil import utcnow
 from backend.features.chat import history as chat_history
-from backend.features.chat import scopes
+from backend.features.chat import scopes, suggest
 from backend.features.chat import sources as source_selection
 from backend.features.chat.answer import NOT_FOUND, stream_answer
 from backend.storage import storage
@@ -67,7 +67,7 @@ def _line(event: dict) -> str:
 
 
 async def _events(request: ChatRequest, user: User, http: Request, session_id: int, title: str,
-                  history: list[dict], plan: source_selection.Plan) -> AsyncIterator[str]:
+                  history: list[dict], plan: source_selection.Plan, shown: list[str] | None = None) -> AsyncIterator[str]:
     started = time.perf_counter()
     asked_at = utcnow()
     answer = ""                # the cleaned answer (tokens, replaced by final_answer when there is one)
@@ -80,7 +80,9 @@ async def _events(request: ChatRequest, user: User, http: Request, session_id: i
     suggested = 0              # number of follow-up questions sent
     outcome = {"success": False, "error": "stopped before the answer finished"}
     # a normal (blocking) generator; the user's own chat files are searched too
-    events = stream_answer(request.message, history, owner_user=user.username, plan=plan)
+    events = stream_answer(request.message, history, owner_user=user.username, plan=plan, shown=shown)
+    message_id: int | None = None         # the saved question
+    saved = False                         # the turn is saved BEFORE the last event, so the browser can learn the answer's id
     finished = object()
     try:
         yield _line({"type": "session", "session_id": session_id, "title": title,
@@ -113,6 +115,12 @@ async def _events(request: ChatRequest, user: User, http: Request, session_id: i
                 suggested = len(saved_followups)
             elif event.get("type") == "done":
                 outcome = {"success": True}
+                message_id, answer_id, found = await anyio.to_thread.run_sync(lambda: _save(
+                    session_id, request.message, asked_at, answer, searched_as, saved_sources, saved_followups, plan, search_used))
+                saved = True
+                if answer_id is not None:
+                    left = settings.more_suggestions_max_rounds if found and any(s.get("chunk_id") is not None for s in saved_sources) else 0
+                    yield _line({"type": "saved", "message_id": answer_id, "more_left": left})
             elif event.get("type") == "error":
                 outcome = {"success": False, "error": str(event.get("message"))[:300]}
             yield _line(event)
@@ -127,8 +135,9 @@ async def _events(request: ChatRequest, user: User, http: Request, session_id: i
         # Record the question (also when the user pressed Stop). Shielded so a
         # cancelled request still writes the row.
         with anyio.CancelScope(shield=True):
-            message_id = await anyio.to_thread.run_sync(lambda: _save(
-                session_id, request.message, asked_at, answer, searched_as, saved_sources, saved_followups, plan, search_used))
+            if not saved:
+                message_id = (await anyio.to_thread.run_sync(lambda: _save(
+                    session_id, request.message, asked_at, answer, searched_as, saved_sources, saved_followups, plan, search_used)))[0]
             # The audit row only refers to the saved question (the text is in chat_messages, or in the archive).
             await anyio.to_thread.run_sync(lambda: audit(
                 http, user, "CHAT_QUESTION", "CHAT", None, outcome["success"],
@@ -142,16 +151,18 @@ async def _events(request: ChatRequest, user: User, http: Request, session_id: i
 
 
 def _save(session_id: int, question: str, asked_at, answer: str, searched_as: str | None,
-          sources: list[dict], followups: list[str], plan: source_selection.Plan, search_used: str | None = None) -> int | None:
-    """Save the question and the answer. Returns the id of the saved question. A failure here is logged;
-    the user has already seen the answer."""
+          sources: list[dict], followups: list[str], plan: source_selection.Plan,
+          search_used: str | None = None) -> tuple[int | None, int | None, bool]:
+    """Save the question and the answer. Returns (the id of the saved question, the id of the saved answer, answer found).
+    A failure here is logged; the user has already seen the answer."""
+    found = bool(sources) and not scopes.is_not_found(answer) and answer.strip() != NOT_FOUND
     try:
-        found = bool(sources) and not scopes.is_not_found(answer) and answer.strip() != NOT_FOUND
-        return chat_history.save_turn(session_id, question, asked_at, answer, searched_as, sources, followups,
-                                      found, settings.chat_model, plan.saved(), search_used)
+        question_id, answer_id = chat_history.save_turn_ids(session_id, question, asked_at, answer, searched_as, sources, followups,
+                                                            found, settings.chat_model, plan.saved(), search_used)
+        return question_id, answer_id, found
     except Exception as exc:
         print(f"[chat] the chat could not be saved: {exc}", flush=True)
-        return None
+        return None, None, found
 
 
 @router.post("/chat")
@@ -181,8 +192,10 @@ async def chat(request: ChatRequest, http: Request, user: User = Depends(get_cur
         return sid, name, saved, plan
 
     session_id, title, history, plan = await anyio.to_thread.run_sync(lambda: db_call(prepare))
+    # every suggestion already shown in this chat (a new suggestion never repeats one of them)
+    shown = await anyio.to_thread.run_sync(lambda: suggest.shown_in_chat(storage().chats.messages(session_id)) if request.session_id else [])
     return StreamingResponse(
-        _events(request, user, http, session_id, title, history, plan),
+        _events(request, user, http, session_id, title, history, plan, shown),
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

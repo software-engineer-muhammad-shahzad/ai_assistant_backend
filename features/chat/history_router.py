@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 from backend.core.http import Paging, db_call, page_of, paging
 from backend.features.auth.deps import get_current_user
 from backend.core.timeutil import iso, utcnow
-from backend.features.chat import attachments, history
+from backend.features.chat import attachments, history, suggest
 from backend.features.chat import sources as source_selection
 from backend.storage import storage
 from backend.features.users.models import User
@@ -36,6 +36,13 @@ def list_chats(at: Paging = Depends(paging), user: User = Depends(get_current_us
 @router.get("/chats/{session_id}")
 def get_chat(session_id: int, user: User = Depends(get_current_user)) -> dict:
     return db_call(history.get_chat, user.user_id, session_id, user.username)
+
+
+@router.post("/chats/{session_id}/messages/{message_id}/more-suggestions")
+def more_suggestions(session_id: int, message_id: int, user: User = Depends(get_current_user)) -> dict:
+    """"What else can I ask?": three NEW suggested questions from the passages saved with this answer. No search, no chat
+    message. Only the owner of the chat; at most MORE_SUGGESTIONS_MAX_ROUNDS times per answer."""
+    return db_call(suggest.more, user.user_id, session_id, message_id)
 
 
 @router.patch("/chats/{session_id}")

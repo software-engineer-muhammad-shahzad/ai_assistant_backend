@@ -240,9 +240,11 @@ def kind(events, name):
     return [e for e in events if e["type"] == name]
 
 
-def test_a_chat_is_saved_with_sources_followups_and_the_selection(on_pg, user_client, index_text, fake_llm):
+def test_a_chat_is_saved_with_sources_followups_and_the_selection(on_pg, user_client, index_text, fake_llm, monkeypatch):
+    from backend.core.config import settings
+    monkeypatch.setattr(settings, "followup_suggestions", 3)
     index_text("near_miss.txt", BODY)
-    fake_llm.say("Record the corrective action.\n<followups>\nWho signs it?\nWhere is it kept?\n</followups>")
+    fake_llm.say("Record the corrective action.", "Who signs it?\nWhere is it kept?")
     selection = {"knowledge": {"mode": "all", "doc_ids": []}, "my_uploads": {"mode": "none", "doc_ids": []}, "records": False}
     events = ask(user_client, "near miss corrective action", sources=selection)
     sid = kind(events, "session")[0]["session_id"]

@@ -35,6 +35,7 @@ Run from `D:\ai_assitant`. `psql` is in `C:\Program Files\PostgreSQL\19\bin` (ad
 | 5 | `05_chat_scopes.sql` | `attached_file_name`, `scope`, `scope_file_name` columns |
 | 6 | `06_chat_attachments.sql` | `documents.origin`, `documents.chat_session_id` |
 | 7 | `07_chat_sources.sql` | `search_in` columns (jsonb) |
+| 8 | `08_more_suggestions.sql` | `chat_messages.more_rounds` ("What else can I ask?") |
 
 ```powershell
 cd D:\ai_assitant

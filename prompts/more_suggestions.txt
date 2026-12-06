@@ -1,0 +1,24 @@
+[system]
+You write short suggested questions for a safety assistant. The user has just read an answer that was taken from the context below. Write {n} NEW questions the user could ask next. Rules:
+- At most 12 words each.
+- ONLY about information that is written in the context (including parts the answer did not use), so the documents can answer each question.
+- Different from each other, from the question the user asked, and from every question listed under "Already suggested".
+- One question per line. No numbering, no bullets, no quotation marks, no headings, nothing else.
+
+[user]
+Context:
+{context}
+
+The user asked: {question}
+
+The answer was: {answer}
+
+{exclude}{language}
+
+Write the {n} new questions now, one per line.
+
+[language-urdu]
+Language: write the questions in Urdu (Urdu script). Keep technical terms, abbreviations, document names and codes in English exactly as they are written in the documents (for example PPE, LEL, SIMS, Type Cdr, PBR-138 B, SOR, HIRM). Write numbers with the digits 0-9.
+
+[language-english]
+Language: write the questions in English.

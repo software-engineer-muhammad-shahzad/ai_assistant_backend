@@ -100,7 +100,7 @@ def test_stopping_the_answer_closes_the_model_stream(docs, fake_llm):
     stream.close()                                                                    # the Stop button: no error, no crash
 
 
-def test_history_is_cleaned_before_it_goes_to_the_model(docs, fake_llm):
+def test_history_is_cleaned_before_it_goes_to_the_model(docs, fake_llm, suggestions_on):
     fake_llm.say("ok")
     history = [{"role": "user", "content": f"old question {i}"} for i in range(8)]
     history += [{"role": "assistant", "content": "An answer.\n\n<followups>\nWhat next?\n</followups>"},
@@ -182,76 +182,25 @@ def test_every_kind_of_call_uses_the_same_context_window(docs, fake_llm, monkeyp
 BLOCK = "\n\n<followups>\nWho signed the report?\nWhat is the date?\nWhere is the form kept?\n</followups>"
 
 
-def test_the_followup_block_is_hidden_and_sent_as_a_separate_event(docs, fake_llm):
-    fake_llm.say("Strap the pallets [1]." + BLOCK)
-    events = run()
-    assert kinds(events)[-2:] == ["followups", "done"] and "final_answer" not in kinds(events)
-    assert text_of(events) == "Strap the pallets [1]."                                  # no tags, no questions in the answer
-    assert events[-2]["questions"] == ["Who signed the report?", "What is the date?", "Where is the form kept?"]
+@pytest.fixture
+def suggestions_on(monkeypatch):
+    monkeypatch.setattr(settings, "followup_suggestions", 3)
 
 
-@pytest.mark.parametrize("reply_tail,expected", [
-    ("\n<followups>\nWho signed it?\nWhat is the date?", ["Who signed it?", "What is the date?"]),            # closing tag forgotten
-    ("\n<FollowUps>\n1. Who signed it?\n- What is the date?\n</FOLLOWUPS>", ["Who signed it?", "What is the date?"]),
-    ("\n\n</followups>\nquestion 1\nquestion 2", []),                                                            # tags backwards
-    ("\n<followups>\n</followups>", []),
-    ("\n" + TEMPLATE, []),                                                                                       # copied the template
-])
-def test_malformed_followup_blocks_never_break_the_answer(docs, fake_llm, reply_tail, expected):
-    fake_llm.say("Strap the pallets." + reply_tail)
-    events = run()
-    assert text_of(events) == "Strap the pallets." and "followups" not in json.dumps([e for e in events if e["type"] in ("token", "final_answer")])
-    got = [e["questions"] for e in events if e["type"] == "followups"]
-    assert (got[0] if got else []) == expected and kinds(events)[-1] == "done"
-
-
-@pytest.mark.parametrize("tail", [
-    "\n\nWho signed the report?\nWhat is the date?\nWhere is the form kept?",                          # plain lines, no tags
-    "\n\n1. Who signed the report?\n2) What is the date?\n- Where is the form kept?",
-    "\n\nHere are some questions you could ask:\nWho signed the report?\nWhat is the date?",
-    "\n\nFollow-up questions:\n- Who signed the report?\n- What is the date?",                          # a heading
-    "\n\n**You might also ask:**\nWho signed the report?\nWhat is the date?",
-])
-def test_questions_written_as_plain_text_are_moved_out_of_the_answer(docs, fake_llm, tail):
-    fake_llm.say("Strap the pallets before lifting." + tail)
-    events = run()
-    assert kinds(events)[-3:] == ["final_answer", "followups", "done"]
-    assert text_of(events) == "Strap the pallets before lifting."                      # the questions are not in the answer
-    assert events[-2]["questions"][0] == "Who signed the report?" and 2 <= len(events[-2]["questions"]) <= 3
-
-
-def test_a_not_found_answer_gets_no_suggestions(docs, fake_llm):
-    fake_llm.say("I could not find this in the approved documents." + BLOCK)
-    events = run()
-    assert "followups" not in kinds(events) and text_of(events) == "I could not find this in the approved documents."
-
-
-def test_suggestions_that_repeat_the_question_or_each_other_are_dropped(docs, fake_llm):
-    fake_llm.say("Answer." + "\n<followups>\nnear miss corrective action?\nWho signed it?\nwho signed it\nWhat is the date?\n</followups>")
-    questions = [e for e in run() if e["type"] == "followups"][0]["questions"]
-    assert questions == ["Who signed it?", "What is the date?"]
-
-
-def test_the_number_of_suggestions_follows_the_setting(docs, fake_llm, monkeypatch):
-    monkeypatch.setattr(settings, "followup_suggestions", 2)
-    fake_llm.say("Answer." + BLOCK)
-    assert len([e for e in run() if e["type"] == "followups"][0]["questions"]) == 2
-    assert "(2 in total)" in fake_llm.last_prompt                                          # the prompt says how many
-    monkeypatch.setattr(settings, "followup_suggestions", 0)
-    fake_llm.say("Answer." + BLOCK)
-    events = run()
-    assert "followups" not in kinds(events) and "<followups>" not in fake_llm.last_prompt     # switched off: nothing asked, nothing parsed
-
-
-def test_the_prompt_asks_for_the_block_in_the_system_message_and_repeats_it_last(docs, fake_llm):
+def test_the_answer_prompt_no_longer_asks_for_a_block_of_suggestions(docs, fake_llm):
     fake_llm.say("ok")
     run()
     messages = fake_llm.calls[0]["messages"]
-    assert "<followups>" in messages[0]["content"] and "ONLY about information" in messages[0]["content"]
-    assert messages[-1]["content"].rstrip().endswith("then </followups>).")                  # the very last line
-    assert messages[-1]["content"].rindex("Question:") < messages[-1]["content"].rindex("End with the <followups>")
+    assert "<followups>" not in messages[0]["content"] and "<followups>" not in messages[-1]["content"]    # the suggestions have their own call
 
 
+def test_a_stray_block_in_the_answer_is_still_hidden(docs, fake_llm):
+    fake_llm.say("Strap the pallets [1]." + BLOCK)
+    events = run()
+    assert text_of(events) == "Strap the pallets [1]." and "followups" not in kinds(events)               # (settings: suggestions off here)
+
+
+@pytest.mark.usefixtures("suggestions_on")
 @pytest.mark.parametrize("size", [1, 2, 3, 7, 1000])
 def test_the_block_filter_hides_the_tags_however_the_text_is_split(size):
     text = "Answer text.\n\n<followups>\nQuestion one here?\nQuestion two here?\n</followups>"
@@ -260,12 +209,14 @@ def test_the_block_filter_hides_the_tags_however_the_text_is_split(size):
     assert shown == "Answer text." and followups.finalize(block, "other")[1] == ["Question one here?", "Question two here?"]
 
 
+@pytest.mark.usefixtures("suggestions_on")
 def test_a_less_than_sign_in_normal_text_is_not_lost():
     block = followups.BlockFilter()
     shown = "".join(block.feed(p) for p in ("x <", " 5 and a <b", "> tag")) + block.finish()
     assert shown == "x < 5 and a <b> tag" and followups.finalize(block, "q") == ("x < 5 and a <b> tag", [])
 
 
+@pytest.mark.usefixtures("suggestions_on")
 def test_ordinary_answers_are_never_changed():
     for text in ("Wear a helmet.\n- Check the strap.\n- Replace it if cracked.", "Do you have a permit? Then you may enter.",
                  "Is it a near miss?\nIs it serious?", "Only one question follows.\nIs it serious?"):
@@ -275,6 +226,7 @@ def test_ordinary_answers_are_never_changed():
         assert followups.finalize(block, "q") == (text, [])
 
 
+@pytest.mark.usefixtures("suggestions_on")
 def test_urdu_questions_and_the_urdu_question_mark_work():
     block = followups.BlockFilter()
     block.feed("جواب\n\nکیا یہ سنگین ہے؟\nرپورٹ پر کس نے دستخط کیے؟")
@@ -282,12 +234,14 @@ def test_urdu_questions_and_the_urdu_question_mark_work():
     assert followups.finalize(block, "q") == ("جواب", ["کیا یہ سنگین ہے؟", "رپورٹ پر کس نے دستخط کیے؟"])
 
 
+@pytest.mark.usefixtures("suggestions_on")
 def test_a_trailing_question_run_needs_a_sentence_before_it_and_at_most_four_lines():
     assert followups.extract_plain("Q one?\nQ two?")[1] == []                                      # nothing before the questions
     assert followups.extract_plain("Yes.\nQ one?\nQ two?\nQ three?\nQ four?\nQ five?")[1] == []     # five lines: not suggestions
     assert followups.extract_plain("Yes.\nQ one here?\nQ two here?\nQ three here?\nQ four here?")[1][0] == "Q one here?"
 
 
+@pytest.mark.usefixtures("suggestions_on")
 def test_old_messages_are_cleaned_for_the_history():
     assert followups.clean_message("Yes.\n\n<followups>\nQ one?\n</followups>") == "Yes."
     assert followups.clean_message("Yes, it is.\n\nIs it serious?\nWho signed it?") == "Yes, it is."
@@ -491,10 +445,11 @@ def chat(client, message=QUESTION, history=None, raw=False, **extra):
     return events if raw else [e for e in events if e["type"] != "scope"]
 
 
-def test_the_chat_route_streams_lines_and_records_the_question(user_client, docs, fake_llm, audit_events):
-    fake_llm.say("Strap the pallets." + BLOCK)
+def test_the_chat_route_streams_lines_and_records_the_question(user_client, docs, fake_llm, audit_events, suggestions_on):
+    fake_llm.say("Strap the pallets.", "Who signed the report?\nWhat is the date?\nWhere is the form kept?")
     events = chat(user_client)
-    assert kinds(events)[:2] == ["session", "sources"] and kinds(events)[-2:] == ["followups", "done"]
+    assert kinds(events)[:2] == ["session", "sources"] and kinds(events)[-3:] == ["followups", "saved", "done"]
+    assert events[-2]["message_id"] > 0 and events[-2]["more_left"] == 2                      # the answer's id and the clicks left
     row = audit_events("CHAT_QUESTION")[0]
     assert row["success"] is True and row["username"] == "e1001" and row["details"]["question"] == QUESTION
     details = row["details"]

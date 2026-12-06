@@ -74,6 +74,11 @@ class Settings:
     # Suggested follow-up questions under an answer (written by the same chat model, in the
     # same call as the answer). 0 = off, at most 5.
     followup_suggestions: int = int(os.getenv("FOLLOWUP_SUGGESTIONS") or "3")
+    # The suggestions are written by their own short call AFTER the answer (features/chat/suggest.py), with a little randomness,
+    # so the same question asked again gets slightly different suggestions. The ANSWER call stays deterministic.
+    suggestion_temperature: float = float(os.getenv("SUGGESTION_TEMPERATURE") or "0.7")
+    # "What else can I ask?": new suggestions from the same sources, at most this many clicks per answer (0 = no button)
+    more_suggestions_max_rounds: int = int(os.getenv("MORE_SUGGESTIONS_MAX_ROUNDS") or "2")
 
     # A follow-up question ("And for alkalis?") is rewritten into a complete question BEFORE the search, by the chat model,
     # but only when the chat already has earlier messages. Failure or a timeout = the question is searched as typed.
@@ -298,6 +303,14 @@ if not 0 <= settings.followup_suggestions <= 5:
         flush=True,
     )
     settings.followup_suggestions = 3
+
+if not 0 <= settings.suggestion_temperature <= 1.5:
+    print("[config] SUGGESTION_TEMPERATURE must be 0 to 1.5; using 0.7.", flush=True)
+    settings.suggestion_temperature = 0.7
+
+if not 0 <= settings.more_suggestions_max_rounds <= 5:
+    print("[config] MORE_SUGGESTIONS_MAX_ROUNDS must be 0 to 5 (0 = no button); using 2.", flush=True)
+    settings.more_suggestions_max_rounds = 2
 
 if settings.condense_timeout_seconds <= 0:
     print("[config] CONDENSE_TIMEOUT_SECONDS must be above 0; using 45.", flush=True)

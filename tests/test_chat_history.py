@@ -37,8 +37,9 @@ def session_of(events):
 
 # ------------------------------------------------------------------ saving
 
-def test_the_first_question_creates_a_chat_and_saves_both_messages(user_client, docs, fake_llm):
-    fake_llm.say("Record the corrective action." + BLOCK)
+def test_the_first_question_creates_a_chat_and_saves_both_messages(user_client, docs, fake_llm, monkeypatch):
+    monkeypatch.setattr(settings, "followup_suggestions", 3)
+    fake_llm.say("Record the corrective action.", "Who signed it?\nWhere is it kept?")
     events = ask(user_client)
     assert events[0]["type"] == "session" and events[0]["title"] == QUESTION
     chat = user_client.get(f"/api/chats/{session_of(events)}").json()
@@ -55,13 +56,6 @@ def test_the_saved_answer_has_no_thinking_and_no_followups_block(user_client, do
     saved = user_client.get(f"/api/chats/{session_of(ask(user_client))}").json()
     text = json.dumps(saved)
     assert "SECRET" not in text and "followups>" not in text and saved["messages"][1]["content"] == "Strap it."
-
-
-def test_questions_written_as_plain_text_are_not_saved_in_the_answer(user_client, docs, fake_llm):
-    fake_llm.say("Yes, it is a near miss.\n\nWho signed it?\nWhere is it kept?")
-    saved = user_client.get(f"/api/chats/{session_of(ask(user_client))}").json()
-    answer = saved["messages"][1]
-    assert answer["content"] == "Yes, it is a near miss." and answer["followups"] == ["Who signed it?", "Where is it kept?"]
 
 
 def test_a_long_first_question_gives_a_title_of_about_60_characters(user_client, docs, fake_llm):

@@ -135,7 +135,7 @@ def reset_schema() -> None:
         conn.execute("DROP TABLE IF EXISTS eval_meta")
         for table in TABLES:
             conn.execute(f"DROP TABLE IF EXISTS public.{table} CASCADE")
-        for script in sorted(SQL_DIR.glob("0[1-7]_*.sql")):
+        for script in sorted(SQL_DIR.glob("0[1-8]_*.sql")):
             conn.execute(script.read_text(encoding="utf-8"))
         conn.execute("CREATE TABLE eval_meta (key text PRIMARY KEY, value text NOT NULL)")
 
