@@ -530,3 +530,68 @@ def test_schedule_does_nothing_when_switched_off_and_runs_in_its_own_thread(inde
     assert service.schedule(doc) is True
     service._jobs.join()
     assert done == [doc]
+
+
+# ---------------------------------------------------------------------------------------- F10c: better automatic questions
+
+@pytest.mark.parametrize("question", [
+    "The fire watch stays for one hour after hot work.", "What must be recorded after a near miss", "What is hot work? Who allows it?",
+    "What does PM207 require for spills?", "Which form is used for AB12C incidents?",
+])
+def test_a_statement_or_an_unexplained_code_is_rejected(question):
+    assert service.wording_problem(question)
+
+
+@pytest.mark.parametrize("question", [
+    "What does ISO 45001 require for audits?", "Which limit does NFPA-704 give for flammable liquids?",
+    "What does PBR-138 B say about permits?", "How much H2S is dangerous?", "What are the 2026 safety targets?",
+])
+def test_known_standards_hyphenated_references_and_plain_numbers_are_fine(question):
+    assert service.wording_problem(question) is None
+
+
+def test_a_code_from_the_documents_own_name_is_fine():
+    assert service.wording_problem("What does SF210 cover?") is not None
+    assert service.wording_problem("What does SF210 cover?", "SF210 Fire Rules.pdf") is None
+
+
+def test_yes_no_questions_are_recognised_and_limited_to_a_third():
+    assert service.is_yes_no("Must a permit be signed?") and service.is_yes_no("does the fire watch stay?")
+    assert not service.is_yes_no("What must be signed?") and not service.is_yes_no("How long is a permit valid?")
+    assert [service.yes_no_limit(n) for n in (3, 4, 6, 15)] == [1, 2, 2, 5]
+
+
+def test_the_pool_keeps_at_most_a_third_yes_no_questions(index_text, db, fake_llm, monkeypatch):
+    doc = doc_of(index_text, db)
+    questions = ["Must a permit be signed before entry?", "Is a standby person always needed?", "Can the permit be extended by phone?",
+                 "What must be recorded after a near miss?", "Who needs a permit before confined space entry?", "Where must the standby person stand?"]
+    fake_llm.say("\n".join(questions))
+    fake_search(monkeypatch, {q: (0.9, doc) for q in questions})
+    monkeypatch.setattr(service.settings, "examples_min_per_doc", 3)
+    result = service.generate_for_document(doc)
+    kept = [k["question"] for k in result.kept]
+    assert len(kept) == 3 and sum(map(service.is_yes_no, kept)) <= 1
+
+
+def test_the_best_candidates_are_kept_not_the_first_ones(index_text, db, fake_llm, monkeypatch):
+    doc = doc_of(index_text, db)
+    first = "What is written about walking on the site?"
+    best = ["What must be recorded after a near miss?", "Who needs a permit before confined space entry?", "Where must the standby person stand?"]
+    fake_llm.say("\n".join([first, *best]))
+    scores = {first: (0.62, doc), best[0]: (0.95, doc), best[1]: (0.92, doc), best[2]: (0.9, doc)}
+    fake_search(monkeypatch, scores)
+    result = service.generate_for_document(doc)
+    assert {k["question"] for k in result.kept} == set(best)
+
+
+def test_an_edited_automatic_question_is_protected_like_a_manual_one(index_text, db, fake_llm, admin_client, monkeypatch):
+    doc = fill(index_text, db)
+    qid = storage().examples.questions_of(doc)[0]["id"]
+    fake_search(monkeypatch, {"What has to be recorded after a near miss?": (0.9, doc)})
+    assert admin_client.patch(f"/api/examples/{qid}", json={"question": "What has to be recorded after a near miss?"}).json()["saved"]
+    assert storage().examples.get(qid)["source"] == "manual"
+    fake_llm.say("Who needs a permit before confined space entry?\nWhere must the standby person stand?\nWhat must be worn in the tank?")
+    fake_search(monkeypatch, {q: (0.9, doc) for q in ("Who needs a permit before confined space entry?", "Where must the standby person stand?",
+                                                      "What must be worn in the tank?")})
+    service.generate_for_document(doc)
+    assert "What has to be recorded after a near miss?" in [q["question"] for q in storage().examples.questions_of(doc)]

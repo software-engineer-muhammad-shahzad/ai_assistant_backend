@@ -49,7 +49,7 @@ class PostgresExampleStore(ExampleStore):
                 "RETURNING question_id", (doc_id, question, source, verified, score, active)).fetchone()[0])
 
     def update(self, question_id, **fields) -> bool:
-        columns = {"question": "question", "verified": "verified", "score": "best_score", "active": "active"}
+        columns = {"question": "question", "verified": "verified", "score": "best_score", "active": "active", "source": "source"}
         sets = [f"{columns[k]} = %s" for k in fields if k in columns]
         if not sets:
             return False

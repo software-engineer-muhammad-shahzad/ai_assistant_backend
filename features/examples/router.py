@@ -100,6 +100,8 @@ def change(question_id: int, body: Change, request: Request, user: User = Depend
         if not verdict["ok"] and not body.save_anyway:
             return _warning(verdict)
         fields.update(question=text, verified=verdict["ok"], score=verdict["score"])
+        if old["source"] == "auto":
+            fields["source"] = "manual"          # an edited automatic question is protected like a typed one: a rebuild never overwrites it
         verified = verdict["ok"]
     if body.active is not None and body.active != old["active"]:
         fields["active"] = body.active

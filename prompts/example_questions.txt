@@ -3,6 +3,8 @@ You write example questions for the welcome screen of a document assistant. Belo
 - English only, at most 14 words each, written the way an officer would ask them.
 - Each question must stand on its own and be fully answered by the passages: a specific fact, rule, limit, procedure or definition that is written there.
 - NEVER refer to the source: do not write "the handbook", "the manual", "the document", "the SOP", "this policy", "the passage", "the text", "according to ..." or "mentioned above". Ask about the subject itself. (A real name or number such as PBR-138 B is fine where it is natural.)
+- Every question ends with a question mark and is a real question, never a statement. Mostly start with What, Which, How, When, Who or Where; at most one in three may be a yes/no question (Can, Must, Is, Are, Does...).
+- No internal codes or reference numbers that a reader cannot know (such as PM207); name the thing in words. The document's own name or a known standard is fine.
 - No pronoun without its noun: write "the fire watch", not "it" or "they".
 - Different topics where the passages allow it; never two questions about the same fact.
 - One question per line. No numbering, no bullets, no quotation marks, no headings, nothing else.

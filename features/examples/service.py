@@ -29,7 +29,7 @@ PARTS = prompts.sections("example_questions.txt", ("system", "user"))
 PASSAGES = 4                  # passages of one slice of the document that the model reads
 PASSAGE_CHARS = 900
 BATCH_QUESTIONS = 5           # questions asked for per model call (and per slice of the document)
-EXTRA_CANDIDATES = 2          # asked for on top, because some do not survive the checks
+EXTRA_CANDIDATES = 3          # asked for on top, because some do not survive the checks
 ROUNDS = 2                    # a second round asks for replacements when the first one came up short
 TIMEOUT_SECONDS = 240.0
 WELCOME_COUNT = 4             # questions on a new chat's welcome screen
@@ -102,16 +102,55 @@ _BAD_WORDING = [
 ]
 
 
-def wording_problem(question: str) -> str | None:
-    """Why this question would read badly on a welcome screen, or None. ("The HIRM Guidebook" or "PBR-138 B" are fine.)"""
+# Standards and bodies whose codes a reader knows; every other letters-and-digits code ("PM207") is unexplained in a question
+_KNOWN_CODE = re.compile(r"^(?:iso|iec|en|bs|nfpa|ansi|api|osha|ohsas|astm|din|is|sro|ppe)-?\d", re.I)
+_CODE = re.compile(r"\b[A-Za-z]{1,6}\d{2,}[A-Za-z]?\b")      # "PM207"; a reference with a hyphen ("PBR-138 B") is a real name
+_YES_NO_START = frozenset("can could must should is are was were do does did will would may shall has have am".split())
+_WH_START = frozenset("what which who whom whose when where why how".split())
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def is_yes_no(question: str) -> bool:
+    words = question.strip().split()
+    return bool(words) and words[0].lower().strip("“\"'") in _YES_NO_START
+
+
+def wording_problem(question: str, file_name: str | None = None) -> str | None:
+    """Why this question would read badly on a welcome screen, or None. ("The HIRM Guidebook" or "PBR-138 B" are fine.)
+    It must be a question (ends with "?", one question), and must not use an internal code the reader cannot know: a code is fine
+    when it is a known standard or is part of the document's own name. References written with a hyphen (PBR-138 B) are real names and fine."""
     q = question.strip()
     if len(q.split()) < MIN_WORDS or len(q) > MAX_CHARS:
         return "too short or too long"
+    if not q.endswith("?") or q.count("?") != 1:
+        return "not a question (it must end with a question mark)"
+    own = _squash(file_name or "")
+    for code in _CODE.findall(q):
+        if not _KNOWN_CODE.match(code) and not (own and _squash(code) in own):
+            return f"an unexplained code (“{code}”)"
     for pattern, reason in _BAD_WORDING:
         found = pattern.search(q)
         if found:
             return f"{reason} (“{found.group(0).strip()}”)"
     return None
+
+
+def quality(question: str, score: float) -> float:
+    """What makes a candidate better than another that also passed: the reranker score first, then wording a person finds clearer
+    (a question word first, not too long, not a yes / no question)."""
+    words = question.split()
+    bonus = 0.04 if words and words[0].lower() in _WH_START else 0.0
+    bonus -= 0.04 if len(words) > 16 else 0.0
+    bonus -= 0.03 if is_yes_no(question) else 0.0
+    return score + bonus
+
+
+def yes_no_limit(wanted: int) -> int:
+    """At most about one third of a document's questions may be yes / no questions."""
+    return max(1, math.ceil(wanted / 3))
 
 
 def near_duplicate(question: str, others: list[str]) -> bool:
@@ -176,16 +215,16 @@ def _candidates(file_name: str, passages: list[str], avoid: list[str], n: int, r
     """Write, reject bad wording, and check with the search: the verified questions ({question, score}), best first."""
     verified = []
     for question in write(file_name, passages, avoid, n + EXTRA_CANDIDATES):
-        problem = wording_problem(question)
+        problem = wording_problem(question, file_name)
         if problem:
             result.dropped.append({"question": question, "reason": f"wording: {problem}", "score": None, "found_in": None})
             continue
         verdict = verify(question, result.doc_id)
         if verdict["ok"]:
-            verified.append({"question": question, "score": verdict["score"]})
+            verified.append({"question": question, "score": verdict["score"], "quality": quality(question, verdict["score"])})
         else:
             result.dropped.append({"question": question, "reason": verdict["reason"], "score": verdict["score"], "found_in": verdict["found_in"]})
-    return sorted(verified, key=lambda c: -c["score"])
+    return sorted(verified, key=lambda c: -c["quality"])
 
 
 def generate_for_document(doc_id: int) -> Result:
@@ -214,6 +253,7 @@ def generate_for_document(doc_id: int) -> Result:
                 share = max(1, math.ceil(missing / len(parts)))
                 tried = avoid + [k["question"] for k in kept] + [d["question"] for d in result.dropped] + [c["question"] for c in by_part[i]]
                 by_part[i] += _candidates(doc["file_name"], spread(part, PASSAGES, round_number), tried, share, result)
+                by_part[i].sort(key=lambda c: -c["quality"])          # the best of the slice first, not the first that passed
             kept = _choose(by_part, wanted, avoid)
         result.kept = kept
         chosen = {k["question"] for k in kept}
@@ -231,14 +271,18 @@ def generate_for_document(doc_id: int) -> Result:
 def _choose(by_part: list[list[dict]], wanted: int, avoid: list[str]) -> list[dict]:
     """Up to `wanted` questions, taking the best of each slice of the document in turn (so the whole document is covered), no near repeats."""
     chosen: list[dict] = []
+    yes_no = 0
     cursor = [0] * len(by_part)
     while len(chosen) < wanted and any(cursor[i] < len(by_part[i]) for i in range(len(by_part))):
         for i, part in enumerate(by_part):
             while cursor[i] < len(part) and len(chosen) < wanted:
                 candidate = part[cursor[i]]
                 cursor[i] += 1
+                if is_yes_no(candidate["question"]) and yes_no >= yes_no_limit(wanted):
+                    continue                                        # about one third of the questions at most
                 if not near_duplicate(candidate["question"], avoid + [c["question"] for c in chosen]):
                     chosen.append(candidate)
+                    yes_no += is_yes_no(candidate["question"])
                     break
     return chosen
 
@@ -267,7 +311,11 @@ def replace_one(question_id: int) -> dict | None:
         except Exception as exc:
             _log(f"[examples] WARNING: replacing a question of {doc['file_name']}: {type(exc).__name__}: {exc}")
             return None
+        shown = [q["question"] for q in store.questions_of(doc_id) if q["active"]]
+        room = sum(map(is_yes_no, shown)) < yes_no_limit(max(wanted, len(shown) + 1))
         for candidate in found:
+            if is_yes_no(candidate["question"]) and not room:
+                continue
             if not near_duplicate(candidate["question"], avoid):
                 new_id = store.add(doc_id, candidate["question"], "auto", True, candidate["score"])
                 return store.get(new_id)
