@@ -169,6 +169,14 @@ def validate_set(rows: list[dict]) -> list[str]:
                     isinstance(t, dict) and t.get("role") in ("user", "assistant") and str(t.get("content", "")).strip()
                     for t in history):
                 problems.append(f"{where}: history must be a list of {{\"role\": \"user\"|\"assistant\", \"content\": \"...\"}}")
+        facts = q.get("answer_facts")
+        if facts is not None and (q.get("answerable") is not True or not isinstance(facts, list) or not facts or not all(
+                isinstance(f, list) and f and all(isinstance(v, str) and v.strip() for v in f) for f in facts)):
+            problems.append(f"{where}: answer_facts must be a list of facts, each a list of text variants (answerable questions only)")
+        forbidden = q.get("forbidden")
+        if forbidden is not None and (q.get("answerable") is not False or not isinstance(forbidden, list)
+                                      or not all(isinstance(v, str) and v.strip() for v in forbidden)):
+            problems.append(f"{where}: forbidden must be a list of texts (unanswerable questions only)")
         for item in expected:
             if not item.get("doc") or not item.get("must_contain") or len(item["must_contain"]) > 3:
                 problems.append(f"{where}: every expected item needs 'doc' and 1-3 'must_contain' phrases")
