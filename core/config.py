@@ -29,7 +29,7 @@ class Settings:
     chat_model: str = os.getenv("CHAT_MODEL", "qwen3.5:9b")
     # Files attached with the paperclip in a chat are removed after this many days (My Uploads files: USER_UPLOAD_DAYS)
     chat_attachment_days: int = int(os.getenv("CHAT_ATTACHMENT_DAYS") or "5")
-    # The records database (Oracle 12c, read-only) is not connected yet: the "Records database" choice in the chat
+    # The records database (a later phase) is not connected yet: the "Records database" choice in the chat
     # stays disabled until this is true and a query catalog exists (features/chat/records.py)
     records_enabled: bool = os.getenv("RECORDS_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
     # One attached document up to this many characters goes to the model whole; larger ones are read in parts

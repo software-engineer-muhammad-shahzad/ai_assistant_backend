@@ -337,7 +337,7 @@ def stream_answer(
         yield {"type": "done"}
         return
 
-    # The records database (Oracle 12c) is not connected yet. With documents selected too, the answer follows the note.
+    # The records database is not connected yet. With documents selected too, the answer follows the note.
     note = ""
     if plan.records:
         if not records.available() and not plan.has_documents:

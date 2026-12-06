@@ -1,6 +1,5 @@
 fastapi
 uvicorn[standard]
-httpx
 ollama==0.6.3
 pymupdf==2.1
 python-docx
@@ -14,8 +13,6 @@ python-multipart
 
 argon2-cffi
 pyjwt
-# phase 2: the Oracle 12c records database, read-only (features/chat/records.py)
-oracledb
 psycopg[binary]>=3.2
 psycopg-pool
 pgvector

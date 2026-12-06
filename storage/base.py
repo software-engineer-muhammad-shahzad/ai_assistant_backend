@@ -10,7 +10,7 @@ Rules for a backend:
   * Every method opens and closes its own connection and commits its own changes.
   * A vector is an array.array("f") of 1024 floats (the output of backend/core/embeddings.py).
 
-This is NOT used for the Oracle 12c records database (read-only): it will have its own code (features/chat/records.py).
+This is NOT used for the records database (read-only, a later phase): it will have its own code (features/chat/records.py).
 """
 from __future__ import annotations
 
@@ -387,8 +387,6 @@ class AuditStore(ABC):
         """Removes rows with start <= event_time < end. Used ONLY by the admin's "Delete from database"."""
 
 
-AUDIT_FILTERS = ("user", "department_id", "action", "date_from", "date_to", "success", "user_id",
-                 "involving_user")
 AUDIT_COLUMNS = ("audit_id", "event_time", "user_id", "username", "user_role", "action", "target_type",
                  "target_id", "success", "details", "ip_address", "user_agent")   # + full_name, department
 
@@ -443,10 +441,6 @@ class ChatStore(ABC):
     @abstractmethod
     def messages(self, session_id: int) -> list[dict]:
         """All messages, oldest first."""
-
-    @abstractmethod
-    def get_message(self, session_id: int, message_id: int) -> dict | None:
-        """One message of the session (None when there is no such message in it)."""
 
     @abstractmethod
     def set_followups(self, session_id: int, message_id: int, questions: list[str]) -> bool:

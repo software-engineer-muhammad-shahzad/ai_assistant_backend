@@ -1,7 +1,6 @@
 """The proof that the tests stay away from the real databases (see db_guard.py)."""
 from __future__ import annotations
 
-import asyncio
 import os
 import subprocess
 import sys
@@ -68,24 +67,3 @@ def test_the_suite_runs_on_the_test_database_and_refuses_the_real_one():
     assert "CONNECTED" not in out, out
     assert out.count("refused the real settings") == 2 and out.count("refused the real database on the test port") == 2
     assert out.count("refused a test database on the real port") == 2 and "refused the pool of the application" in out
-
-
-def test_no_test_can_open_an_oracledb_connection():
-    import oracledb
-
-    import db_guard
-
-    where = dict(user="nobody", password="x", dsn="127.0.0.1:1/NOWHERE")
-    for call in (oracledb.connect, oracledb.create_pool, oracledb.Connection, oracledb.ConnectionPool,
-                 oracledb.AsyncConnection, oracledb.create_pool_async):
-        with pytest.raises(db_guard.RealDatabaseRefused, match="oracledb"):
-            call(**where)
-    with pytest.raises(db_guard.RealDatabaseRefused, match="oracledb"):
-        asyncio.run(_connect_async(oracledb, where))
-    from oracledb import connect                          # a name imported later is the refusing one too
-    with pytest.raises(db_guard.RealDatabaseRefused):
-        connect(**where)
-
-
-async def _connect_async(oracledb, where):
-    await oracledb.connect_async(**where)

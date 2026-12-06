@@ -3,7 +3,6 @@
   * PostgreSQL: every connection made through psycopg (also by the application's pool) is refused, unless it goes to the
     throwaway test server: this computer, the port in PG_TEST_PORT (never the real PG_PORT or 5432) and the database
     "postgres", "restore_check" or one whose name starts with "test_". The real safety_ai can therefore never be reached from a test.
-  * oracledb (the future Oracle 12c records database): no test can open any connection or pool, whatever the address.
 """
 from __future__ import annotations
 
@@ -16,7 +15,6 @@ ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
 SERVER_DATABASES = ("postgres", "restore_check")     # besides test_*: the backup tool's test restore (backend/ops/backup.py)
 REFUSAL = "REFUSED by the test suite: tests must never connect to the real PostgreSQL"
-ORACLEDB_REFUSAL = "REFUSED by the test suite: no test may open an oracledb connection"
 
 
 class RealDatabaseRefused(RuntimeError):
@@ -49,24 +47,7 @@ def check_target(conninfo: str = "", **kwargs) -> None:
                                   f"allowed: the test server in PG_TEST_PORT and a test_ database)")
 
 
-def _refuse_oracledb() -> None:
-    """Every way oracledb opens a connection or a pool raises RealDatabaseRefused."""
-    try:
-        import oracledb
-    except ImportError:                     # not installed: nothing can connect
-        return
-
-    def refused(*args, **kwargs):
-        raise RealDatabaseRefused(ORACLEDB_REFUSAL)
-
-    for name in ("Connection", "AsyncConnection", "ConnectionPool", "AsyncConnectionPool"):
-        getattr(oracledb, name).__init__ = refused         # also reaches references taken before (connect, create_pool)
-    for name in ("connect", "connect_async", "create_pool", "create_pool_async"):
-        setattr(oracledb, name, refused)
-
-
 def install() -> None:
-    _refuse_oracledb()
     try:
         import psycopg
     except ImportError:                     # no PostgreSQL driver installed: nothing can connect

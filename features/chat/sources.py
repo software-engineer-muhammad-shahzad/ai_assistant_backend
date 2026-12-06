@@ -161,10 +161,6 @@ class Plan:
             return "mine"
         return "selected"
 
-    @property
-    def not_found(self) -> str:
-        return scopes.not_found_text(self.kind)
-
     def not_found_in(self, urdu: bool) -> str:
         """The standard sentence, in Urdu for an Urdu / mixed question."""
         return scopes.not_found_text(self.kind, urdu)

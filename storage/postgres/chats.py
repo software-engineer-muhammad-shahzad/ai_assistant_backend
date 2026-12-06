@@ -109,12 +109,6 @@ class PostgresChatStore(ChatStore):
                                 "ORDER BY created_at, message_id", (session_id,)).fetchall()
         return [_message(r) for r in rows]
 
-    def get_message(self, session_id, message_id) -> dict | None:
-        with transaction() as conn:
-            row = conn.execute(f"SELECT {', '.join(_MESSAGE_FIELDS)} FROM chat_messages WHERE session_id = %s AND message_id = %s",
-                               (session_id, message_id)).fetchone()
-        return _message(row) if row else None
-
     def set_followups(self, session_id, message_id, questions) -> bool:
         with transaction() as conn:
             return conn.execute("UPDATE chat_messages SET followups = %s WHERE session_id = %s AND message_id = %s AND role = 'assistant'",

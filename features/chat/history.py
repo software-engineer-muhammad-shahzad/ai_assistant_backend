@@ -81,14 +81,6 @@ def source_references(sources: list[dict]) -> list[dict]:
              **({"whole_document": True} if s.get("whole_document") else {})} for s in sources]
 
 
-def save_turn(session_id: int, question: str, asked_at: datetime, answer: str, search_query: str | None,
-              sources: list[dict], followups: list[str], answer_found: bool, model: str,
-              search_in: dict | None = None, search_used: str | None = None) -> int:
-    """save_turn_ids() for the callers that only need the id of the question."""
-    return save_turn_ids(session_id, question, asked_at, answer, search_query, sources, followups, answer_found, model,
-                         search_in, search_used)[0]
-
-
 def save_turn_ids(session_id: int, question: str, asked_at: datetime, answer: str, search_query: str | None,
                   sources: list[dict], followups: list[str], answer_found: bool, model: str,
                   search_in: dict | None = None, search_used: str | None = None) -> tuple[int, int | None]:

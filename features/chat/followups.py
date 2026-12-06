@@ -36,7 +36,6 @@ _ANY = re.compile(r"<\s*/?\s*followups\s*>", re.I)   # opening, or a stray closi
 _CLOSE = re.compile(r"<\s*/\s*followups\s*>", re.I)
 
 NEAR_DUPLICATE = 0.5    # word overlap from which a new suggestion counts as a repeat of one already shown
-MAX_WORDS = 12          # asked of the model, per question
 ACCEPT_WORDS = 18       # a small model often writes 13-16 words; only longer ones are dropped
 MAX_CHARS = 160
 _BULLET = re.compile(r"^\s*(?:[-*•●>#]+|\(?\d+[.):\-]|[a-z][.)])\s*", re.I)
@@ -52,7 +51,6 @@ _NOT_FOUND_UR = ("ذکر نہیں ہے", "جواب نہیں ملا")      # the 
 _QUESTION_MARKS = ("?", "؟")        # English and Urdu question marks
 
 # The example in the prompt. A small model sometimes copies it, so these are never suggested.
-EXAMPLE_TEXT = "Ladders must be inspected before every use."
 EXAMPLE_QUESTIONS = (
     "[first question about the context]",
     "[second question about the context]",
@@ -62,37 +60,6 @@ EXAMPLE_QUESTIONS = (
 
 def enabled() -> bool:
     return settings.followup_suggestions > 0
-
-
-def instruction() -> str:
-    """The format instruction for the system prompt (empty when the feature is off)."""
-    n = settings.followup_suggestions
-    if n <= 0:
-        return ""
-    example = "\n".join(EXAMPLE_QUESTIONS[:n])
-    return (
-        "\n\nAfter your answer, end with a block in exactly this format and write nothing after it:\n"
-        f"<followups>\n{example}\n</followups>\n"
-        f"Replace each [bracketed] line with a real question of your own ({n} in total). Rules for the questions:\n"
-        f"- Short: at most {MAX_WORDS} words each.\n"
-        "- In the same language as the user's question.\n"
-        "- Related to the topic of the user's question.\n"
-        "- ONLY about information that is written in the provided context (including parts of the "
-        "context you did not use in your answer), so the documents can answer each one.\n"
-        "- Do not repeat or rephrase the user's question, and do not repeat each other.\n"
-        "- Never write the questions as normal text. They go only inside the <followups> tags.\n"
-        "- If you could not find the answer in the context, do not write the block at all.\n"
-        f"Example of a complete reply:\n{EXAMPLE_TEXT}\n\n<followups>\n{example}\n</followups>"
-    )
-
-
-def reminder() -> str:
-    """The very last line of the prompt (a small model follows the last words best)."""
-    n = settings.followup_suggestions
-    if n <= 0:
-        return ""
-    return (f"\n\nEnd with the <followups> block in exactly the required format "
-            f"({n} questions, one per line, then </followups>).")
 
 
 # ------------------------------------------------------------------ streaming: hide the tagged block

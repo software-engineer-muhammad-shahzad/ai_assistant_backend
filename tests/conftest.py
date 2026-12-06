@@ -6,7 +6,6 @@ How the tests are kept safe and fast
     running it is started for the run and stopped again at the end. Every test starts with empty tables.
   * The real databases are never used: db_guard.py refuses every PostgreSQL connection that is not the test server with a
     test_ database.
-  * oracledb (the future Oracle 12c records database) cannot open any connection in a test run.
   * The chat model, the embedding model and the speech models are replaced by fakes (tests/fakes.py).
     A test that really needs them is marked  @pytest.mark.real_models  and runs only with  --real-models.
   * Settings are pinned in an autouse fixture, so the user's .env does not change any result.
