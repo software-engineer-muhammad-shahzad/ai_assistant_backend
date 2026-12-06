@@ -81,7 +81,9 @@ class Settings:
     more_suggestions_max_rounds: int = int(os.getenv("MORE_SUGGESTIONS_MAX_ROUNDS") or "2")
     examples_enabled: bool = (os.getenv("EXAMPLES_ENABLED") or "true").strip().lower() not in ("0", "false", "no", "off")
     example_min_score: float = float(os.getenv("EXAMPLE_MIN_SCORE") or "0.6")
-    examples_per_document: int = int(os.getenv("EXAMPLES_PER_DOCUMENT") or "5")
+    examples_pages_per_question: int = int(os.getenv("EXAMPLES_PAGES_PER_QUESTION") or "20")
+    examples_min_per_doc: int = int(os.getenv("EXAMPLES_MIN_PER_DOC") or "3")
+    examples_max_per_doc: int = int(os.getenv("EXAMPLES_MAX_PER_DOC") or "15")
 
     # A follow-up question ("And for alkalis?") is rewritten into a complete question BEFORE the search, by the chat model,
     # but only when the chat already has earlier messages. Failure or a timeout = the question is searched as typed.
@@ -319,9 +321,17 @@ if not 0 <= settings.example_min_score <= 1:
     print("[config] EXAMPLE_MIN_SCORE must be 0 to 1; using 0.6.", flush=True)
     settings.example_min_score = 0.6
 
-if not 1 <= settings.examples_per_document <= 8:
-    print("[config] EXAMPLES_PER_DOCUMENT must be 1 to 8; using 5.", flush=True)
-    settings.examples_per_document = 5
+if settings.examples_pages_per_question < 1:
+    print("[config] EXAMPLES_PAGES_PER_QUESTION must be at least 1; using 20.", flush=True)
+    settings.examples_pages_per_question = 20
+
+if not 1 <= settings.examples_min_per_doc <= 50:
+    print("[config] EXAMPLES_MIN_PER_DOC must be 1 to 50; using 3.", flush=True)
+    settings.examples_min_per_doc = 3
+
+if not settings.examples_min_per_doc <= settings.examples_max_per_doc <= 50:
+    print("[config] EXAMPLES_MAX_PER_DOC must be between EXAMPLES_MIN_PER_DOC and 50; using 15.", flush=True)
+    settings.examples_max_per_doc = max(15, settings.examples_min_per_doc)
 
 if settings.condense_timeout_seconds <= 0:
     print("[config] CONDENSE_TIMEOUT_SECONDS must be above 0; using 45.", flush=True)

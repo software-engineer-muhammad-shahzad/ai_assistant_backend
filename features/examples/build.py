@@ -34,11 +34,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--doc", type=int, action="append", default=[], help="only this document id (can be repeated)")
     args = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
-        stream.reconfigure(encoding="utf-8", errors="replace")
+        stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     if args.doc:
         ids = args.doc
     elif args.all:
-        ids = list(dict.fromkeys(r["doc_id"] for r in storage().examples.pool()))
+        ids = list(dict.fromkeys(r["doc_id"] for r in storage().examples.pool() if r["doc_id"] is not None))
     else:
         ids = [d["doc_id"] for d in storage().examples.documents_without_questions()]
     if not ids:

@@ -21,7 +21,7 @@ from pathlib import Path
 
 from backend.eval import config
 
-TABLES = ("user_permissions", "example_questions", "audit_log", "chat_messages", "chat_sessions", "document_chunks", "documents",
+TABLES = ("user_permissions", "example_questions", "example_removed", "audit_log", "chat_messages", "chat_sessions", "document_chunks", "documents",
           "app_users", "departments")
 SQL_DIR = Path(config.BACKEND_DIR) / "sql" / "postgres"
 REFUSAL = "REFUSED by the evaluation: it may only use its own database"
@@ -135,7 +135,7 @@ def reset_schema() -> None:
         conn.execute("DROP TABLE IF EXISTS eval_meta")
         for table in TABLES:
             conn.execute(f"DROP TABLE IF EXISTS public.{table} CASCADE")
-        for script in sorted(SQL_DIR.glob("0[1-9]_*.sql")):
+        for script in sorted(SQL_DIR.glob("[01][0-9]_*.sql")):
             conn.execute(script.read_text(encoding="utf-8"))
         conn.execute("CREATE TABLE eval_meta (key text PRIMARY KEY, value text NOT NULL)")
 

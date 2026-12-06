@@ -480,44 +480,57 @@ class StorageMonitor(ABC):
 
 
 class ExampleStore(ABC):
-    """The example questions of the welcome screen (written from the knowledge-base documents, see features/examples)."""
+    """The example questions of the welcome screen (written from the knowledge-base documents or typed by an administrator,
+    see features/examples). A question has a source ('auto' / 'manual'), may be hidden (active False) or unverified, and may belong
+    to no document ("general")."""
 
     @abstractmethod
-    def sample_chunks(self, doc_id: int, count: int, min_chars: int = 200) -> list[str]:
-        """`count` chunk texts spread evenly over the document (short chunks are skipped)."""
+    def eligible_chunks(self, doc_id: int, min_chars: int = 200) -> list[str]:
+        """The chunk texts of a document in reading order (short chunks are skipped)."""
 
     @abstractmethod
-    def replace(self, doc_id: int, items: list[dict]) -> int:
-        """Make `items` ({question, language, score}) the questions of this document. Returns how many."""
+    def document(self, doc_id: int) -> dict | None:
+        """{file_name, source_type, status, file_type, page_count, chars} of a document, or None."""
+
+    @abstractmethod
+    def replace_auto(self, doc_id: int, items: list[dict]) -> int:
+        """The automatic questions that are shown become `items` ({question, language, score}); hidden and manual ones stay."""
+
+    @abstractmethod
+    def add(self, doc_id: int | None, question: str, source: str, verified: bool, score: float | None, active: bool = True) -> int: ...
+
+    @abstractmethod
+    def update(self, question_id: int, **fields) -> bool:
+        """Change question / verified / score / active."""
+
+    @abstractmethod
+    def get(self, question_id: int) -> dict | None: ...
+
+    @abstractmethod
+    def delete(self, question_id: int) -> bool:
+        """Delete a question; for a document's question it is remembered so a rebuild never writes it again."""
+
+    @abstractmethod
+    def questions_of(self, doc_id: int) -> list[dict]: ...
+
+    @abstractmethod
+    def removed_questions(self, doc_id: int) -> list[str]: ...
 
     @abstractmethod
     def all_questions(self, exclude_doc: int | None = None) -> list[str]:
         """Every stored question (of the other documents when `exclude_doc` is given)."""
 
     @abstractmethod
-    def doc_ids_with_questions(self) -> set[int]: ...
-
-    @abstractmethod
     def documents_without_questions(self) -> list[dict]:
-        """READY knowledge documents with no question yet: [{doc_id, file_name}]."""
+        """READY knowledge documents with no automatic question yet: [{doc_id, file_name}]."""
 
     @abstractmethod
     def active_for_welcome(self) -> list[dict]:
-        """The active questions of READY knowledge documents: [{id, doc_id, text}]."""
+        """The shown questions of READY knowledge documents, and the general ones: [{id, doc_id, text}]."""
 
     @abstractmethod
     def pool(self) -> list[dict]:
-        """For the admin page: one row per question (id None for a document without any) with the document's name."""
-
-    @abstractmethod
-    def get(self, question_id: int) -> dict | None: ...
-
-    @abstractmethod
-    def delete(self, question_id: int) -> bool: ...
-
-    @abstractmethod
-    def document(self, doc_id: int) -> dict | None:
-        """{file_name, source_type, status} of a document, or None."""
+        """For the admin page: [{doc_id, file_name, question | None}]; the general questions come last with doc_id None."""
 
 
 @dataclass
