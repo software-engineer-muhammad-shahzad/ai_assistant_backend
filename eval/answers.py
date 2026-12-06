@@ -51,6 +51,7 @@ def ask(q: dict) -> dict:
             rec["search_s"] = round(time.perf_counter() - t, 2)
 
     def chat_stream(messages, options, stats=None):
+        rec["calls"] = rec.get("calls", 0) + 1                  # a second call = the language safety net regenerated the answer
         stats = rec["usage"] if stats is None else stats       # the app's own dict is filled; it is kept for the report
         rec["usage"] = stats
         return originals[2](messages, options, stats)
@@ -86,7 +87,7 @@ def ask(q: dict) -> dict:
         "searched_as": searched_as or (queries[0] if queries else None),
         "best_rerank": selection.best_rerank if selection else None, "reranked": bool(selection and selection.reranked),
         "n_sent": len(selection.chunks) if selection else 0,
-        "usage": rec["usage"],
+        "usage": rec["usage"], "regenerated": rec.get("calls", 0) > 1, "model_calls": rec.get("calls", 0),
         "times": {"prepare_s": rec.get("prepare_s"), "search_s": rec.get("search_s"),
                   "rerank_s": round(selection.timings["rerank"] / 1000, 2) if selection and "rerank" in selection.timings else None,
                   "to_sources_s": round(t_sources, 2) if t_sources is not None else None,
@@ -124,6 +125,7 @@ def summarize(results: list[dict]) -> dict:
         "false_refusal": _share(sum(r["checks"]["false_refusal"] for r in ans), len(ans)),
         "cited": _share(sum(r["checks"]["citations"]["cited_ok"] for r in ans), len(ans)),
         "language_ok": _share(sum(langs), len(langs)),
+        "regenerated": _share(sum(bool(r.get("regenerated")) for r in results), sum(1 for r in results if r.get("model_calls"))),
         "pass": _share(levels.count("PASS"), len(un)), "pass_context": _share(levels.count("PASS_CONTEXT"), len(un)),
         "fail": _share(levels.count("FAIL"), len(un)),
         "not_found_accuracy": _share(levels.count("PASS") + levels.count("PASS_CONTEXT"), len(un)),
@@ -141,6 +143,7 @@ def summarize_groups(results: list[dict], key) -> dict:
 
 METRIC_ROWS = (("correct", "correct answers"), ("partial", "partial"), ("wrong", "wrong"), ("false_refusal", "false refusals"),
                ("cited", "sources include expected doc"), ("language_ok", "language ok"),
+               ("regenerated", "language safety net used"),
                ("pass", "unanswerable: PASS"), ("pass_context", "unanswerable: PASS_CONTEXT"), ("fail", "unanswerable: FAIL"),
                ("not_found_accuracy", "not-found accuracy (PASS+CONTEXT)"), ("avg_total_s", "avg answer time (s)"),
                ("max_total_s", "max answer time (s)"))
@@ -157,7 +160,7 @@ def scorecard(groups: dict, width: int = 13) -> str:
     lines = ["metric".ljust(36) + "".join(n[:width - 1].rjust(width) for n in names),
              "questions (answerable)".ljust(36) + "".join(f"{g['questions']}({g['answerable']})".rjust(width) for g in groups.values())]
     for key, label in METRIC_ROWS:
-        lines.append(label.ljust(36) + "".join(_fmt(key, g[key]).rjust(width) for g in groups.values()))
+        lines.append(label.ljust(36) + "".join(_fmt(key, g.get(key)).rjust(width) for g in groups.values()))
     return "\n".join(lines)
 
 
@@ -172,7 +175,7 @@ def scorecards(run: dict) -> str:
 def compare_text(old: dict, new: dict, old_name: str) -> str:
     lines = [f"COMPARE answers with '{old_name}' ({old['run']['timestamp']}):", "", "metric".ljust(36) + "old".rjust(9) + "new".rjust(9)]
     for key, label in METRIC_ROWS:
-        lines.append(label.ljust(36) + _fmt(key, old["overall"][key]).rjust(9) + _fmt(key, new["overall"][key]).rjust(9))
+        lines.append(label.ljust(36) + _fmt(key, old["overall"].get(key)).rjust(9) + _fmt(key, new["overall"].get(key)).rjust(9))
     old_q = {q["id"]: q for q in old["questions"]}
     lines += ["", "per question (old -> new):"]
     for r in new["questions"]:
@@ -217,12 +220,18 @@ def report_md(run: dict, cmp_text: str | None) -> str:
     out += ["", "## Not-found wordings the model used", ""]
     tally = wording_tally(results)
     out += [f"* `{w}`: Q{', Q'.join(str(i) for i in ids)}" for w, ids in tally.items()] or ["* none"]
-    urdu_en = [x["id"] for x in results if x["lang"] == "ur" and ac.is_standard_not_found(x["answer"])]
-    out += ["", "## Standard not-found sentences exist only in English", "",
-            "The app writes these five sentences itself (features/chat/scopes.py), all in English:", ""]
-    out += [f"* {s}" for s in ac.STANDARD_NOT_FOUND]
-    out += ["", f"Urdu questions that were answered with one of them (English): {urdu_en or 'none'}. For Urdu questions the sentence "
-            "should later be in Urdu too (not fixed here).", ""]
+    urdu_en = [x["id"] for x in results if x["lang"] in ("ur", "mixed")
+               and ac.norm(x["answer"]).rstrip(".") in {ac.norm(s).rstrip(".") for s in ac.STANDARD_ENGLISH}]
+    urdu_std = [x["id"] for x in results if x["lang"] in ("ur", "mixed") and ac.arabic_share(x["answer"]) >= ac.URDU_MIN
+                and ac.is_standard_not_found(x["answer"])]
+    out += ["", "## Standard not-found sentences (English and Urdu)", "",
+            "The app writes these sentences itself (features/chat/scopes.py); the Urdu ones are used for an Urdu or mixed question:", ""]
+    out += [f"* {en}  /  {ur}" for en, ur in zip(ac.STANDARD_ENGLISH, ac.STANDARD_NOT_FOUND[len(ac.STANDARD_ENGLISH):])]
+    out += ["", f"Urdu / mixed questions answered with the Urdu sentence: {urdu_std or 'none'}; with the English sentence "
+            f"(a language mistake): {urdu_en or 'none'}.", ""]
+    regen = [x["id"] for x in results if x.get("regenerated")]
+    out += ["## Language safety net", "", f"The answer was regenerated once for the language in {len(regen)} of "
+            f"{sum(1 for x in results if x.get('model_calls'))} model answers: {['Q%d' % i for i in regen] or 'none'}.", ""]
     if cmp_text:
         out += ["## Comparison", "", "```", cmp_text, "```", ""]
     out += ["## Every question", ""]
@@ -263,7 +272,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--set", type=Path, default=config.DEFAULT_SET)
     ap.add_argument("--corpus", type=Path, default=config.CORPUS_DIR)
     ap.add_argument("--reingest", action="store_true")
-    ap.add_argument("--only", help="only these question ids, e.g. 17,19,20 (a trial; do not save a baseline from it)")
+    ap.add_argument("--only", "--ids", dest="only", help="only these question ids, e.g. 17,19,20 (a partial run; do not save a baseline from it)")
     ap.add_argument("--save-baseline", metavar="NAME")
     ap.add_argument("--compare", metavar="NAME")
     ap.add_argument("--config", action="append", default=[], metavar="NAME=VALUE", help="change a setting for this run only")

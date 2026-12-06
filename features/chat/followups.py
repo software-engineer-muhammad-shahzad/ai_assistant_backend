@@ -47,6 +47,7 @@ _HEADING = re.compile(
 )
 _LEAD_IN = re.compile(r"question|ask|follow", re.I)
 _NOT_FOUND = "could not find"
+_NOT_FOUND_UR = ("ذکر نہیں ہے", "جواب نہیں ملا")      # the Urdu "not found" sentences (features/chat/scopes.py)
 _QUESTION_MARKS = ("?", "؟")        # English and Urdu question marks
 
 # The example in the prompt. A small model sometimes copies it, so these are never suggested.
@@ -250,7 +251,7 @@ def finalize(block: BlockFilter, user_question: str = "") -> tuple[str, list[str
         clean, plain = extract_plain(shown, user_question)                                 # c) and d)
         if not questions:
             questions = plain
-        if _NOT_FOUND in clean.lower():
+        if _NOT_FOUND in clean.lower() or any(p in clean for p in _NOT_FOUND_UR):
             questions = []                      # a "not found" answer gets no suggestions
         return clean, questions
     except Exception:

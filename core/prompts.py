@@ -19,3 +19,24 @@ def load(name: str, folder: Path | None = None) -> str:
     if not text:
         raise RuntimeError(f"The prompt file '{path}' is empty. Restore it from Git.")
     return text
+
+
+def sections(name: str, wanted: tuple[str, ...], folder: Path | None = None) -> dict[str, str]:
+    """A prompt file with several parts, each starting with a line like `[system]`. Every wanted part must exist and be
+    non-empty, or the server cannot start (same rule as load())."""
+    text = load(name, folder)
+    parts: dict[str, list[str]] = {}
+    current = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]") and " " not in stripped:
+            current = stripped[1:-1]
+            parts[current] = []
+        elif current is not None:
+            parts[current].append(line)
+    result = {key: "\n".join(lines).strip() for key, lines in parts.items()}
+    missing = [key for key in wanted if not result.get(key)]
+    if missing:
+        raise RuntimeError(f"The prompt file '{(folder or PROMPT_DIR) / name}' has no (or an empty) part named {missing}. "
+                           "Restore it from Git; the server cannot start without it.")
+    return result

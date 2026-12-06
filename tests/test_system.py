@@ -120,7 +120,7 @@ def test_invalid_settings_fall_back_with_a_message():
                  "ANSWER_LANGUAGE 'klingon' is not valid", "SEARCH_MODE 'magic' is not valid",
                  "OLLAMA_TIMEOUT_SECONDS must be above 0"):
         assert text in out, text
-    assert out.strip().splitlines()[-1] == "4096 24h 3 english hybrid 900.0"
+    assert out.strip().splitlines()[-1] == "4096 24h 3 same_as_question hybrid 900.0"
 
 
 def test_old_think_settings_are_reported_not_used():

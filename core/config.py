@@ -69,7 +69,7 @@ class Settings:
     rerank_batch_size: int = int(os.getenv("RERANK_BATCH_SIZE") or "8")
 
     # Language of the answer to an Urdu / mixed question: "english" or "same_as_question"
-    answer_language: str = os.getenv("ANSWER_LANGUAGE", "english").strip().lower()
+    answer_language: str = os.getenv("ANSWER_LANGUAGE", "same_as_question").strip().lower()
 
     # Suggested follow-up questions under an answer (written by the same chat model, in the
     # same call as the answer). 0 = off, at most 5.
@@ -224,10 +224,10 @@ ANSWER_LANGUAGES = ("english", "same_as_question")
 if settings.answer_language not in ANSWER_LANGUAGES:
     print(
         f"[config] ANSWER_LANGUAGE '{settings.answer_language}' is not valid "
-        f"(use one of {', '.join(ANSWER_LANGUAGES)}); using 'english'.",
+        f"(use one of {', '.join(ANSWER_LANGUAGES)}); using 'same_as_question'.",
         flush=True,
     )
-    settings.answer_language = "english"
+    settings.answer_language = "same_as_question"
 
 if not 1 <= settings.pg_port <= 65535:
     print("[config] PG_PORT must be between 1 and 65535; using 5432.", flush=True)

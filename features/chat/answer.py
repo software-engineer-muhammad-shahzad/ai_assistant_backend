@@ -29,7 +29,7 @@ from collections.abc import Iterator
 
 from backend.core import budget, llm, prompts
 from backend.core.config import settings
-from backend.features.chat import condense, docqa, followups, records, sources as source_selection, translate
+from backend.features.chat import condense, docqa, followups, language, records, scopes, sources as source_selection, translate
 from backend.core.embeddings import EmbeddingError
 from backend.features.search.selection import Selection, select_chunks
 
@@ -49,7 +49,8 @@ def _rank_key(chunk: dict):
 
 
 def fit_messages(question: str, chunks: list[dict], history: list[dict], english_query: str | None = None,
-                 non_english: bool = False, kind: str = "all", file_name: str | None = None) -> tuple[list[dict], list[dict]]:
+                 non_english: bool = False, kind: str = "all", file_name: str | None = None,
+                 wanted: str | None = None, retry: bool = False) -> tuple[list[dict], list[dict]]:
     """(messages, chunks used): the prompt, shortened when it would not fit the window. Nothing is cut silently.
 
     Order: 1. the oldest history messages go, 2. the lowest-ranked chunks go (the best one always stays),
@@ -59,7 +60,7 @@ def fit_messages(question: str, chunks: list[dict], history: list[dict], english
     chunks = list(chunks)
 
     def build() -> list[dict]:
-        return build_messages(question, chunks, history, english_query, non_english, kind, file_name)
+        return build_messages(question, chunks, history, english_query, non_english, kind, file_name, wanted, retry)
 
     messages = build()
     if budget.estimate_messages(messages) <= limit:
@@ -77,7 +78,7 @@ def fit_messages(question: str, chunks: list[dict], history: list[dict], english
     if budget.estimate_messages(messages) > limit:             # one chunk and the question alone are still too big
         clipped = True
         overhead = budget.estimate_messages(build_messages("", [{**chunks[0], "chunk_text": ""}], [], english_query,
-                                                           non_english, kind, file_name))
+                                                           non_english, kind, file_name, wanted, retry))
         room = max(64, limit - overhead)
         question = budget.clip_text(question, room // 3)
         chunks[0] = {**chunks[0], "chunk_text": budget.clip_text(chunks[0]["chunk_text"],
@@ -95,7 +96,9 @@ def fit_messages(question: str, chunks: list[dict], history: list[dict], english
 
 NOT_FOUND = "I could not find this in the approved documents."
 
-SYSTEM_PROMPT = prompts.load("answer.txt")      # backend/prompts/answer.txt; a missing file stops the server at start-up
+PROMPT_PARTS = prompts.sections("answer.txt", ("system", "language-urdu", "language-english", "language-retry-urdu",
+                                               "language-retry-english"))   # a missing part stops the server at start-up
+SYSTEM_PROMPT = PROMPT_PARTS["system"]
 
 
 KIND_NOT_FOUND_RULE = {
@@ -122,15 +125,18 @@ def system_prompt(kind: str = "all", file_name: str | None = None) -> str:
     return base + " " + KIND_NOT_FOUND_RULE[kind].format(file=file_name or "")
 
 
-ANSWER_IN_ENGLISH = (
-    " The user's question is not in English. Write your whole answer in English, "
-    "even though the question was asked in another language."
+ANSWER_IN_OTHER_LANGUAGE = (
+    "Answer language: the question is not in English or Urdu. Write your whole answer in the same language as the question. "
+    "Keep technical terms, acronyms, numbers and document names in English."
 )
-ANSWER_IN_QUESTION_LANGUAGE = (
-    " The user's question is not in English. Write your whole answer in the same language as the "
-    "question (Urdu in Urdu script if the question is in Urdu). Keep technical terms, acronyms, "
-    "numbers and document names in English."
-)
+
+
+def language_rule(wanted: str, kind: str = "all", retry: bool = False) -> str:
+    """The language instruction. It is the LAST instruction before the question (see build_messages)."""
+    if wanted == language.OTHER:
+        return ANSWER_IN_OTHER_LANGUAGE
+    part = ("language-retry-" if retry else "language-") + wanted
+    return PROMPT_PARTS[part].replace("{not_found}", scopes.not_found_text(kind, urdu=True))
 
 
 def _clean_history(history: list[dict]) -> list[dict]:
@@ -150,22 +156,24 @@ def _clean_history(history: list[dict]) -> list[dict]:
 def build_messages(
     question: str, chunks: list[dict], history: list[dict], english_query: str | None = None,
     non_english: bool = False, kind: str = "all", file_name: str | None = None,
+    wanted: str | None = None, retry: bool = False,
 ) -> list[dict]:
-    """System message, recent history, then the question with labelled context.
+    """System message, recent history, then the context, the language rule and the question.
 
-    For an Urdu / mixed question the English meaning is added to help the model, and the
-    system message says which language to answer in (ANSWER_LANGUAGE)."""
+    For an Urdu / mixed question the English meaning is added to help the model. `wanted` is the language of the
+    answer (language.wanted(); None = English for a non-English question, nothing for an English one); its rule is
+    the last instruction before the question, so it wins over the language of the earlier messages."""
     context = "\n\n".join(
         f"[{i}] {c['file_name']}, page {c['page_number']}\n{c['chunk_text']}"
         for i, c in enumerate(chunks, start=1)
     )
-    user_message = f"Context:\n{context}\n\nQuestion: {question}"
+    if wanted is None and non_english:
+        wanted = language.ENGLISH
+    rule = f"{language_rule(wanted, kind, retry)}\n\n" if wanted else ""
+    user_message = f"Context:\n{context}\n\n{rule}Question: {question}"
     system = system_prompt(kind, file_name)
-    if non_english:
-        if english_query:
-            user_message += f"\n(The same question in English: {english_query})"
-        system += (ANSWER_IN_QUESTION_LANGUAGE if settings.answer_language == "same_as_question"
-                   else ANSWER_IN_ENGLISH)
+    if non_english and english_query:
+        user_message += f"\n(The same question in English: {english_query})"
     system += followups.instruction()
     user_message += followups.reminder()
     return [
@@ -277,6 +285,33 @@ def _whole_document_source(doc: dict) -> dict:
             "whole_document": True, "text": "The whole document was read to write this answer."}
 
 
+def _regenerate(question: str, chunks: list[dict], history: list[dict], tr: translate.Translation,
+                plan: source_selection.Plan, wanted: str) -> tuple[str, list[str]] | None:
+    """ONE more answer with the stronger language instruction: (the clean answer, the suggestions), or None if it failed.
+    Nothing of it is shown while it is written."""
+    stream = None
+    try:
+        messages, _ = fit_messages(question, chunks, history, tr.english_query, non_english=tr.language != "english",
+                                   kind=plan.kind, file_name=plan.files[0]["file_name"] if plan.single_document else None,
+                                   wanted=wanted, retry=True)
+        block = followups.BlockFilter()
+        stream = llm.chat_stream(messages, llm_options(), {})
+        for text in stream:
+            block.feed(text)
+        block.finish()
+        return followups.finalize(block, question) if followups.enabled() else (block.text, [])
+    except Exception as exc:
+        _log(f"[chat] WARNING: the regeneration for the language failed: {exc}")
+        return None
+    finally:
+        close = getattr(stream, "close", None)
+        if close:
+            try:
+                close()
+            except Exception:
+                pass
+
+
 def stream_answer(
     question: str, history: list[dict] | None = None, owner_user: str | None = None,
     plan: source_selection.Plan | None = None,
@@ -371,10 +406,12 @@ def stream_answer(
     # 2. Show in the terminal what was chosen, before anything goes to the LLM.
     chunks = selection.chunks
     _log_selection(question, selection, tr)
+    wanted = language.wanted(tr.language)            # the language of the CURRENT question decides (ANSWER_LANGUAGE)
+    _log(f"[chat] the answer will be written in: {wanted} (ANSWER_LANGUAGE={settings.answer_language})")
     if not chunks:
         # Do not call the LLM at all.
         yield {"type": "sources", "sources": []}
-        yield {"type": "token", "text": plan.not_found}
+        yield {"type": "token", "text": plan.not_found_in(wanted == language.URDU)}      # the sentence in the language of the question
         yield {"type": "done"}
         return
 
@@ -382,7 +419,7 @@ def stream_answer(
     #    sources that are really used, and ask the chat model.
     messages, chunks = fit_messages(question, chunks, history or [], tr.english_query,
                                     non_english=tr.language != "english", kind=plan.kind,
-                                    file_name=plan.files[0]["file_name"] if plan.single_document else None)
+                                    file_name=plan.files[0]["file_name"] if plan.single_document else None, wanted=wanted)
     yield {"type": "sources", "sources": [_source(c) for c in chunks]}
     stream = None
     block = followups.BlockFilter()      # hides the <followups> block from the user
@@ -409,13 +446,28 @@ def stream_answer(
         tail = block.finish()
         if tail:
             yield {"type": "token", "text": tail}
-        if followups.enabled():
-            # Suggestions written as normal text can only be recognised now. They are removed
-            # from the answer: the browser replaces the streamed text with the cleaned one.
-            clean, questions = followups.finalize(block, question)
-            if clean != block.text:
+        # Suggestions written as normal text can only be recognised now. They are removed from the answer: the browser
+        # replaces the streamed text with the cleaned one.
+        clean, questions = followups.finalize(block, question) if followups.enabled() else (block.text, [])
+        # Safety net: the finished answer must be in the language of the question. A mismatch is regenerated ONCE with a
+        # stronger instruction (never in a loop); the browser then replaces the streamed text with the new answer.
+        replaced = False
+        if language.mismatch(wanted, clean):
+            _log(f"[chat] LANGUAGE MISMATCH: the answer should be {wanted} but its Urdu-script share is "
+                 f"{language.arabic_share(clean):.2f}: regenerating once with a stronger instruction")
+            again = _regenerate(question, chunks, history or [], tr, plan, wanted)
+            if again is None:
+                _log("[chat] the regenerated answer failed: the first answer stays")
+            elif language.mismatch(wanted, again[0]):
+                _log("[chat] the regenerated answer is still in the wrong language: the first answer stays")
+            else:
+                _log("[chat] the regenerated answer has the right language: it replaces the first one")
+                (clean, questions), replaced = again, True
+        if replaced or clean != block.text:
+            if not replaced:
                 _log("[chat] suggestions found inside the answer text: removed from the answer")
-                yield {"type": "final_answer", "text": clean}
+            yield {"type": "final_answer", "text": clean}
+        if followups.enabled():
             _log(f"[chat] follow-up suggestions: {questions if questions else 'none'}")
             if questions:
                 yield {"type": "followups", "questions": questions}

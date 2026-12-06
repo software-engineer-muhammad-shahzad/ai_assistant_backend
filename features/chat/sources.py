@@ -163,8 +163,11 @@ class Plan:
 
     @property
     def not_found(self) -> str:
-        return {"single": scopes.NOT_FOUND_SINGLE, "knowledge": scopes.NOT_FOUND_KNOWLEDGE, "mine": scopes.NOT_FOUND_MINE,
-                "all": scopes.NOT_FOUND_ALL, "selected": scopes.NOT_FOUND_SELECTED}[self.kind]
+        return scopes.not_found_text(self.kind)
+
+    def not_found_in(self, urdu: bool) -> str:
+        """The standard sentence, in Urdu for an Urdu / mixed question."""
+        return scopes.not_found_text(self.kind, urdu)
 
     def saved(self) -> dict:
         """What is stored with each message: the exact selection and the text shown as "Searched in"."""

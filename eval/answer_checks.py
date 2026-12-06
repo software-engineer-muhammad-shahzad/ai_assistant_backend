@@ -28,7 +28,8 @@ _SPACE = re.compile(r"\s+")
 _ARABIC = re.compile("[؀-ۿݐ-ݿࢠ-ࣿﭐ-﷿ﹰ-﻿]")
 _MARKER = re.compile(r"\[\d+\]")
 
-STANDARD_NOT_FOUND = tuple(scopes.NOT_FOUND_TEXTS)       # the five sentences the app itself writes (English only)
+STANDARD_NOT_FOUND = tuple(scopes.NOT_FOUND_TEXTS) + tuple(scopes.NOT_FOUND_TEXTS_UR)   # the sentences the app itself writes (5 English, 5 Urdu)
+STANDARD_ENGLISH = tuple(scopes.NOT_FOUND_TEXTS)
 
 # Wordings of a "not found" answer, English and Urdu. A reply is "not found" when one of them appears.
 NOT_FOUND_PHRASES = (
@@ -131,26 +132,26 @@ URDU_MIN = 0.5      # an Urdu question: at least half of the letters in Urdu scr
 ENGLISH_MAX = 0.1   # an English question: almost no Arabic script
 
 
-def check_language(question_lang: str, answer: str, answer_language: str = "english") -> dict:
-    """ok is None when the check does not apply (the app's standard English not-found sentence, or a mixed question
-    when the answers follow the question's language).
+def check_language(question_lang: str, answer: str, answer_language: str = "same_as_question") -> dict:
+    """The language of the answer against the language of the question.
 
-    answer_language is the app's ANSWER_LANGUAGE: "english" (the default) expects an English answer to EVERY question,
-    "same_as_question" expects an Urdu answer to an Urdu question."""
+    answer_language is the app's ANSWER_LANGUAGE: "same_as_question" (the default; dev-v5) expects an Urdu answer to an Urdu
+    or mixed question and an English answer to an English one; "english" expects an English answer to EVERY question.
+    ok is None only for the app's standard ENGLISH not-found sentence where English is expected anyway."""
     share = round(arabic_share(answer), 3)
-    if is_standard_not_found(answer):
-        return {"ok": None, "share": share, "note": "standard not-found sentence (English only)"}
+    english_expected = answer_language != "same_as_question" or question_lang == "en"
+    if english_expected and norm(answer).rstrip(".") in {norm(s).rstrip(".") for s in STANDARD_ENGLISH}:
+        return {"ok": None, "share": share, "note": "standard not-found sentence (English)"}
     if answer_language != "same_as_question":
         names = {"ur": "Urdu", "en": "English"}.get(question_lang, "mixed")
         return {"ok": share <= ENGLISH_MAX, "share": share, "note": f"{names} question: English answer expected (ANSWER_LANGUAGE=english)"}
-    if question_lang == "ur":
-        return {"ok": share >= URDU_MIN, "share": share, "note": "Urdu question: mainly Urdu script expected"}
-    if question_lang == "en":
-        return {"ok": share <= ENGLISH_MAX, "share": share, "note": "English question: English expected"}
-    return {"ok": None, "share": share, "note": "mixed question: not scored"}
+    if question_lang in ("ur", "mixed"):
+        label = "Urdu" if question_lang == "ur" else "mixed (Urdu script with English terms)"
+        return {"ok": share >= URDU_MIN, "share": share, "note": f"{label} question: mainly Urdu script expected"}
+    return {"ok": share <= ENGLISH_MAX, "share": share, "note": "English question: English expected"}
 
 
-def check_answer(q: dict, answer: str, sources: list[dict], answer_language: str = "english") -> dict:
+def check_answer(q: dict, answer: str, sources: list[dict], answer_language: str = "same_as_question") -> dict:
     """All checks of one answer (q = the question row of the set)."""
     out = {"language": check_language(q["lang"], answer, answer_language)}
     if q["answerable"]:

@@ -26,6 +26,22 @@ NOT_FOUND_MINE = "Your uploaded documents do not mention this."
 NOT_FOUND_ALL = "I could not find this in the approved documents."
 NOT_FOUND_TEXTS = (NOT_FOUND_SINGLE, NOT_FOUND_SELECTED, NOT_FOUND_KNOWLEDGE, NOT_FOUND_MINE, NOT_FOUND_ALL)
 
+# The same five sentences in Urdu, used when the question is Urdu or mixed (technical terms stay in English).
+NOT_FOUND_SINGLE_UR = "اس دستاویز میں اس کا ذکر نہیں ہے۔"
+NOT_FOUND_SELECTED_UR = "منتخب کردہ دستاویزات میں اس کا ذکر نہیں ہے۔"
+NOT_FOUND_KNOWLEDGE_UR = "پالیسیوں، SOPs، ضوابط اور ہدایات میں اس کا ذکر نہیں ہے۔"
+NOT_FOUND_MINE_UR = "آپ کی اپ لوڈ کردہ دستاویزات میں اس کا ذکر نہیں ہے۔"
+NOT_FOUND_ALL_UR = "مجھے منظور شدہ دستاویزات میں اس کا جواب نہیں ملا۔"
+NOT_FOUND_TEXTS_UR = (NOT_FOUND_SINGLE_UR, NOT_FOUND_SELECTED_UR, NOT_FOUND_KNOWLEDGE_UR, NOT_FOUND_MINE_UR, NOT_FOUND_ALL_UR)
+NOT_FOUND_BY_KIND = {"single": (NOT_FOUND_SINGLE, NOT_FOUND_SINGLE_UR), "selected": (NOT_FOUND_SELECTED, NOT_FOUND_SELECTED_UR),
+                     "knowledge": (NOT_FOUND_KNOWLEDGE, NOT_FOUND_KNOWLEDGE_UR), "mine": (NOT_FOUND_MINE, NOT_FOUND_MINE_UR),
+                     "all": (NOT_FOUND_ALL, NOT_FOUND_ALL_UR)}
+
+
+def not_found_text(kind: str, urdu: bool = False) -> str:
+    """The standard "not found" sentence for a kind of selection, in Urdu when asked."""
+    return NOT_FOUND_BY_KIND[kind][1 if urdu else 0]
+
 
 def _load() -> dict:
     data = json.loads(WORDS_FILE.read_text(encoding="utf-8"))
@@ -81,4 +97,4 @@ def words_about(question: str, has_document: bool) -> str | None:
 def is_not_found(answer: str) -> bool:
     """True for the standard 'not in the documents' answers (so the chat records answer_found = false)."""
     text = answer.strip()
-    return text in NOT_FOUND_TEXTS or bool(re.search(r"\bdo(?:es)? not mention\b", text[:200], re.I))
+    return text in NOT_FOUND_TEXTS or text in NOT_FOUND_TEXTS_UR or bool(re.search(r"\bdo(?:es)? not mention\b", text[:200], re.I))

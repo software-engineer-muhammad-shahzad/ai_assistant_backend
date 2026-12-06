@@ -6,7 +6,7 @@ import json
 import pytest
 
 from backend.core.config import settings
-from backend.features.chat import answer, followups, translate
+from backend.features.chat import answer, followups, scopes, translate
 
 NEAR_MISS = ("Near miss report. Corrective action: always strap pallets before lifting and mark a pedestrian "
              "walkway in aisle four.")
@@ -297,6 +297,7 @@ def test_old_messages_are_cleaned_for_the_history():
 # ------------------------------------------------------------------ Urdu and mixed questions
 
 URDU_QUESTION = "قریب الحادثہ کی اصلاحی کارروائی کیا ہے؟"
+URDU_ANSWER = "پیلیٹ کو اٹھانے سے پہلے ہمیشہ پٹے سے باندھیں اور اصلاحی کارروائی درج کریں۔"
 
 
 @pytest.mark.parametrize("text,language", [
@@ -308,7 +309,7 @@ def test_language_detection(text, language):
 
 
 def test_an_urdu_question_is_translated_for_the_search_only(docs, fake_llm, fake_embed):
-    fake_llm.say("near miss corrective action", "Strap the pallets.")
+    fake_llm.say("near miss corrective action", URDU_ANSWER)
     events = run(URDU_QUESTION)
     assert events[0] == {"type": "query", "english": "near miss corrective action", "language": "urdu",
                          "translation_ms": events[0]["translation_ms"]}
@@ -319,15 +320,119 @@ def test_an_urdu_question_is_translated_for_the_search_only(docs, fake_llm, fake
     assert URDU_QUESTION in translation_call["messages"][-1]["content"]
     prompt = answer_call["messages"][-1]["content"]
     assert f"Question: {URDU_QUESTION}" in prompt and "(The same question in English: near miss corrective action)" in prompt
-    assert "Write your whole answer in English" in answer_call["messages"][0]["content"]
+    assert "write your whole answer in Urdu (Urdu script)" in prompt              # the answer follows the question (the default)
 
 
-def test_the_answer_language_setting_can_ask_for_urdu(docs, fake_llm, monkeypatch):
-    monkeypatch.setattr(settings, "answer_language", "same_as_question")
-    fake_llm.say("near miss corrective action", "جواب")
+def test_the_answer_language_setting_english_always_answers_in_english(docs, fake_llm, monkeypatch):
+    monkeypatch.setattr(settings, "answer_language", "english")
+    fake_llm.say("near miss corrective action", "Strap the pallets before lifting.")
     run(URDU_QUESTION)
-    system = fake_llm.calls[1]["messages"][0]["content"]
-    assert "same language as the question" in system and "Urdu script" in system and "document names in English" in system
+    prompt = fake_llm.calls[1]["messages"][-1]["content"]
+    assert "write your whole answer in English" in prompt and "Urdu script" not in prompt.split("Question:")[0].split("Context:")[1][-400:]
+    assert len(fake_llm.calls) == 2                                                  # English as asked: no regeneration
+
+
+def _before_the_question(prompt: str) -> str:
+    return prompt.split("Question:")[0]
+
+
+def test_the_language_rule_is_the_last_instruction_before_the_question(docs, fake_llm):
+    fake_llm.say("near miss corrective action", URDU_ANSWER)
+    run(URDU_QUESTION)
+    call = fake_llm.calls[1]["messages"]
+    system, prompt = call[0]["content"], call[-1]["content"]
+    assert "Answer language" not in system                                           # not in the system message
+    head = _before_the_question(prompt)
+    assert head.rstrip().endswith("write exactly: " + scopes.NOT_FOUND_ALL_UR)       # the rule is the last thing before "Question:"
+    assert "Keep technical terms, abbreviations, document names and codes in English" in head
+    assert "PPE, LEL, SIMS, Type Cdr, PBR-138 B, SOR, HIRM" in head and "digits 0-9" in head
+
+
+def test_an_english_question_in_an_urdu_chat_gets_an_english_answer(docs, fake_llm):
+    history = [{"role": "user", "content": URDU_QUESTION}, {"role": "assistant", "content": URDU_ANSWER}]
+    fake_llm.say("Always strap pallets before lifting.")
+    events = run(QUESTION, history)
+    assert len(fake_llm.calls) == 1 and text_of(events) == "Always strap pallets before lifting."
+    head = _before_the_question(fake_llm.calls[0]["messages"][-1]["content"])
+    assert "write your whole answer in English, even if the question or earlier messages in this chat are in Urdu" in head
+
+
+def test_a_mixed_question_gets_an_urdu_answer(docs, fake_llm):
+    fake_llm.say("near miss corrective action", URDU_ANSWER)
+    run("near miss کی corrective action کیا ہے؟")
+    assert "write your whole answer in Urdu" in fake_llm.calls[1]["messages"][-1]["content"]
+
+
+def test_the_urdu_not_found_sentence_is_used_for_an_urdu_question(docs, fake_llm, monkeypatch):
+    fake_llm.say("completely unrelated cooking recipe")                              # the translation of the question
+    events = run("کھانا پکانے کی ایک بالکل غیر متعلقہ ترکیب؟")
+    assert kinds(events) == ["query", "sources", "token", "done"] and events[1]["sources"] == []
+    assert events[2]["text"] == scopes.NOT_FOUND_ALL_UR
+    assert len(fake_llm.calls) == 1                                                  # only the translation: no answer call
+
+
+def test_the_urdu_standard_sentences_are_known_to_the_app():
+    assert len(scopes.NOT_FOUND_TEXTS_UR) == 5 and all(any("؀" <= c <= "ۿ" for c in s) for s in scopes.NOT_FOUND_TEXTS_UR)
+    for kind, (english, urdu) in scopes.NOT_FOUND_BY_KIND.items():
+        assert scopes.not_found_text(kind) == english and scopes.not_found_text(kind, urdu=True) == urdu
+        assert scopes.is_not_found(english) and scopes.is_not_found(urdu)               # saved as "answer not found" either way
+    assert not scopes.is_not_found("ہیلمٹ ہر پانچ سال بعد تبدیل کریں")
+
+
+def test_the_prompt_parts_are_loaded_and_checked(tmp_path):
+    from backend.core import prompts
+    parts = prompts.sections("answer.txt", ("system", "language-urdu", "language-english", "language-retry-urdu", "language-retry-english"))
+    assert parts["system"] == answer.SYSTEM_PROMPT and "{not_found}" in parts["language-urdu"]
+    (tmp_path / "x.txt").write_text("[system]\nhello\n[language-urdu]\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="language-urdu"):
+        prompts.sections("x.txt", ("system", "language-urdu"), folder=tmp_path)
+
+
+# ---------------------------------------------------------------------------------- the language safety net
+
+def test_a_wrong_language_is_regenerated_once_with_a_stronger_instruction(docs, fake_llm, capsys):
+    fake_llm.say("near miss corrective action", "Strap the pallets before lifting them please.", URDU_ANSWER)
+    events = run(URDU_QUESTION)
+    assert len(fake_llm.calls) == 3                                                  # translation, first answer, ONE regeneration
+    assert "last warning" in fake_llm.calls[2]["messages"][-1]["content"] and "NOT in Urdu" in fake_llm.calls[2]["messages"][-1]["content"]
+    assert "last warning" not in fake_llm.calls[1]["messages"][-1]["content"]
+    assert text_of(events) == URDU_ANSWER and kinds(events)[-2:] == ["final_answer", "done"]    # the new answer replaces the streamed one
+    assert "LANGUAGE MISMATCH" in capsys.readouterr().out                            # logged
+
+
+def test_the_regeneration_never_loops(docs, fake_llm, capsys):
+    fake_llm.say("near miss corrective action", "Strap the pallets before lifting them please.", "Always strap every pallet before lifting.")
+    events = run(URDU_QUESTION)
+    assert len(fake_llm.calls) == 3                                                  # still wrong: stops, the first answer stays
+    assert text_of(events) == "Strap the pallets before lifting them please." and "final_answer" not in kinds(events)
+    assert "still in the wrong language" in capsys.readouterr().out
+
+
+def test_a_failing_regeneration_keeps_the_first_answer(docs, fake_llm):
+    fake_llm.say("near miss corrective action", "Strap the pallets before lifting them please.", RuntimeError("ollama down"))
+    events = run(URDU_QUESTION)
+    assert text_of(events) == "Strap the pallets before lifting them please." and kinds(events)[-1] == "done"
+
+
+def test_an_english_answer_to_an_english_question_is_not_regenerated(docs, fake_llm):
+    fake_llm.say("Always strap pallets before lifting them, please.")
+    run()
+    assert len(fake_llm.calls) == 1
+
+
+def test_an_urdu_answer_to_an_english_question_is_regenerated_in_english(docs, fake_llm):
+    fake_llm.say(URDU_ANSWER, "Always strap pallets before lifting them, please.")
+    events = run()
+    assert len(fake_llm.calls) == 2 and "NOT in English" in fake_llm.calls[1]["messages"][-1]["content"]
+    assert text_of(events) == "Always strap pallets before lifting them, please."
+
+
+def test_short_answers_are_not_judged():
+    from backend.features.chat import language
+    assert language.mismatch("urdu", "FE-05") is False and language.mismatch("urdu", "x" * 5) is False
+    assert language.mismatch("urdu", "Strap the pallets before lifting them please.") is True
+    assert language.mismatch("english", URDU_ANSWER) is True and language.mismatch("english", "Level 2 spill, 15 minutes.") is False
+    assert language.mismatch("other", "anything at all in whatever language") is False
 
 
 def test_an_english_question_costs_no_translation_call(docs, fake_llm):
@@ -446,9 +551,9 @@ def test_the_search_route_finds_chunks_without_an_answer(admin_client, docs, fak
 
 def test_the_answer_prompt_is_a_file_and_narrowed_selections_keep_the_rule():
     from backend.core import prompts
-    text = prompts.load("answer.txt")
+    text = prompts.sections("answer.txt", ("system",))["system"]
     assert text == answer.SYSTEM_PROMPT and "Answer only what was asked" in text
-    assert "If the answer is not in the context, say you could not find it in the approved documents. " in text   # system_prompt() swaps it
+    assert "If the answer is not in the context, say you could not find it in the approved documents. " in answer.SYSTEM_PROMPT   # system_prompt() swaps it
     for kind in ("single", "selected", "mine", "knowledge"):
         narrowed = answer.system_prompt(kind, "a.pdf")
         assert "say you could not find it in the approved documents" not in narrowed
