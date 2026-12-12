@@ -18,7 +18,8 @@ def test_port() -> int | None:
 
 def connect(port: int, database: str, user: str):
     import psycopg
-    return psycopg.connect(host=HOST, port=port, dbname=database, user=user, connect_timeout=10, autocommit=True)
+    return psycopg.connect(host=HOST, port=port, dbname=database, user=user, connect_timeout=10, autocommit=True,
+                           options="-c timezone=UTC")  # like the application: naive times are UTC
 
 
 def create_test_database(port: int) -> None:
