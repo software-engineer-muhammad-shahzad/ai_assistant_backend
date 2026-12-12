@@ -50,6 +50,10 @@ $psql = "C:\Program Files\PostgreSQL\19\bin\psql.exe"
 & $psql -h localhost -p 5432 -U safety_app -d safety_ai -v ON_ERROR_STOP=1 -f backend\sql\postgres\05_chat_scopes.sql
 & $psql -h localhost -p 5432 -U safety_app -d safety_ai -v ON_ERROR_STOP=1 -f backend\sql\postgres\06_chat_attachments.sql
 & $psql -h localhost -p 5432 -U safety_app -d safety_ai -v ON_ERROR_STOP=1 -f backend\sql\postgres\07_chat_sources.sql
+& $psql -h localhost -p 5432 -U safety_app -d safety_ai -v ON_ERROR_STOP=1 -f backend\sql\postgres\08_more_suggestions.sql
+& $psql -h localhost -p 5432 -U safety_app -d safety_ai -v ON_ERROR_STOP=1 -f backend\sql\postgres\09_example_questions.sql
+& $psql -h localhost -p 5432 -U safety_app -d safety_ai -v ON_ERROR_STOP=1 -f backend\sql\postgres\10_example_management.sql
+& $psql -h localhost -p 5432 -U safety_app -d safety_ai -v ON_ERROR_STOP=1 -f backend\sql\postgres\11_login_sessions.sql
 ```
 
 Every script can be run again: it only creates what is missing and prints `NOTICE: ... already exists, skipping`
