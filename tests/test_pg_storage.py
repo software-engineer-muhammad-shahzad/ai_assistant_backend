@@ -364,7 +364,8 @@ def test_hybrid_search_fuses_the_vector_and_keyword_results(hybrid, pg, fake_emb
     make_keyword_corpus(pg)
     rows = hybrid.search.search_by_mode("noise decibels plant", 10, "hybrid", "e1001")
     assert rows[0]["file_name"] == "noise.txt" and rows[0]["vector_rank"] == 1 and rows[0]["keyword_rank"] == 1
-    assert rows[0]["rrf_score"] == pytest.approx(2 / (settings.rrf_k + 1), abs=1e-5) and rows[0]["keyword_score"] > 0
+    assert rows[0]["trigram_rank"] == 1
+    assert rows[0]["rrf_score"] == pytest.approx(3 / (settings.rrf_k + 1), abs=1e-5) and rows[0]["keyword_score"] > 0
     only_vector = hybrid.search.search_by_mode("noise decibels plant", 10, "vector", "e1001")
     assert all(r["keyword_rank"] is None for r in only_vector)
 

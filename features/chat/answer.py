@@ -30,7 +30,7 @@ from collections.abc import Iterator
 
 from backend.core import budget, llm, prompts
 from backend.core.config import settings
-from backend.features.chat import condense, docqa, followups, language, records, scopes, sources as source_selection, suggest, translate
+from backend.features.chat import condense, docqa, followups, language, records, scopes, second_chance, sources as source_selection, suggest, translate
 from backend.core.embeddings import EmbeddingError
 from backend.features.search.selection import Selection, select_chunks
 
@@ -273,7 +273,7 @@ def _log_selection(question: str, selection: Selection, tr: translate.Translatio
         )
     t = s.timings
     stages = " | ".join(
-        f"{name} {t[name]:.1f}" for name in ("embed", "vector", "keyword", "fill", "merge", "rerank", "neighbour", "total")
+        f"{name} {t[name]:.1f}" for name in ("embed", "vector", "keyword", "trigram", "fill", "merge", "rerank", "neighbour", "total")
         if name in t
     )
     _log(f"[chat] timings (ms): {stages}")
@@ -400,6 +400,8 @@ def stream_answer(
     try:
         selection = select_chunks(prepared.search_text, owner_user, prepared.english_query, scope=plan.filter,
                                   relaxed=plan.single_document)
+        # A weak search is tried once more with a cleaned-up question (typos, "tell me ...").
+        selection = second_chance.improve(selection, prepared.search_text, select_chunks, owner_user, plan.filter)
     except EmbeddingError as exc:
         yield {"type": "error", "message": f"The AI service (Ollama) is not available: {exc}"}
         return
@@ -409,6 +411,8 @@ def stream_answer(
 
     # 2. Show in the terminal what was chosen, before anything goes to the LLM.
     chunks = selection.chunks
+    if selection.second_chance and selection.second_chance["used"]:
+        yield {"type": "search_used", "text": selection.second_chance["query"]}   # saved as the chat's search_query
     _log_selection(question, selection, tr)
     wanted = language.wanted(tr.language)            # the language of the CURRENT question decides (ANSWER_LANGUAGE)
     _log(f"[chat] the answer will be written in: {wanted} (ANSWER_LANGUAGE={settings.answer_language})")

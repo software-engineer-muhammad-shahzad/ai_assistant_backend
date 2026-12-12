@@ -112,7 +112,8 @@ def test_hybrid_merges_both_searches_with_rank_fusion(corpus):
     results = search_by_mode("ladders inspected", 10, "hybrid", timings=timings)
     top = results[0]
     assert top["file_name"] == "ladders.txt" and top["vector_rank"] == 1 and top["keyword_rank"] == 1
-    assert top["rrf_score"] == pytest.approx(2 / (settings.rrf_k + 1), abs=1e-6)             # found by both, first in both
+    assert top["trigram_rank"] == 1
+    assert top["rrf_score"] == pytest.approx(3 / (settings.rrf_k + 1), abs=1e-6)             # first in all three lists
     scores = [r["rrf_score"] for r in results]
     assert scores == sorted(scores, reverse=True)
     assert len({r["chunk_id"] for r in results}) == len(results)                            # one candidate per chunk

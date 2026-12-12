@@ -91,6 +91,11 @@ class Settings:
     condense_timeout_seconds: float = float(os.getenv("CONDENSE_TIMEOUT_SECONDS") or "45")
     condense_turns: int = int(os.getenv("CONDENSE_TURNS") or "3")      # how many of the last question+answer pairs it reads
 
+    # A weak search (best reranker score below RERANK_MIN_SCORE) is tried once more with a rewritten question.
+    second_chance_enabled: bool = os.getenv("SECOND_CHANCE_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+    # Typo-tolerant word search (pg_trgm, sql/postgres/12_trigram.sql) as a third list in the hybrid merge.
+    trigram_enabled: bool = os.getenv("TRIGRAM_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+
     # Hybrid search: "vector", "keyword" (full-text search) or "hybrid" (both, merged)
     search_mode: str = os.getenv("SEARCH_MODE", "hybrid").strip().lower()
     # Reciprocal Rank Fusion constant: score = sum of 1 / (RRF_K + rank)

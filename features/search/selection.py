@@ -55,6 +55,7 @@ class Selection:
     timings: dict = field(default_factory=dict)        # milliseconds per stage
     reranked: bool = False                             # True: the reranker ordered and chose the chunks
     best_rerank: float | None = None                   # best reranker score (0 to 1) among the candidates
+    second_chance: dict | None = None                  # set by features/chat/second_chance.py
     rerank_note: str | None = None                     # why the reranker was not used (fell back to the normal ranking)
 
 
@@ -83,7 +84,7 @@ def fuse(lists: list[list[dict]]) -> list[dict]:
                 continue
             seen["rrf_score"] += fused
             for key, better in (("vector_similarity", max), ("keyword_score", max),
-                                ("vector_rank", min), ("keyword_rank", min)):
+                                ("vector_rank", min), ("keyword_rank", min), ("trigram_rank", min)):
                 a, b = seen.get(key), cand.get(key)
                 seen[key] = b if a is None else a if b is None else better(a, b)
     for cand in by_id.values():

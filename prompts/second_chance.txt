@@ -1,0 +1,15 @@
+Rewrite a user's question as ONE clean English search question for a safety-document search.
+- Fix spelling and grammar mistakes.
+- Remove filler such as "tell me", "can you", "please", "I want to know".
+- Keep the meaning exactly. Keep all names, numbers, codes, acronyms and technical terms.
+- Always write English, also for Urdu input.
+- Do not answer, do not add details that are not in the question. Output only the question, on one line.
+
+Input: tell me the reportng time of a levl 2 spil
+Output: What is the reporting time for a Level 2 spill?
+
+Input: PPE for acid handeling
+Output: What PPE is required for acid handling?
+
+Input: مجھے بتائیں ہاٹ ورک پرمٹ کون جاری کرتا ہے
+Output: Who issues the hot work permit?

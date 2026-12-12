@@ -30,7 +30,7 @@ ANSWER_SETTINGS = SETTING_NAMES + ("answer_language", "followup_suggestions", "c
 def ask(q: dict) -> dict:
     """Run one question through stream_answer and collect the answer, the sources and the times."""
     from backend.core import llm
-    from backend.features.chat import answer, condense
+    from backend.features.chat import answer, condense, second_chance
 
     rec: dict = {"usage": {}}
     originals = (condense.prepare, answer.select_chunks, llm.chat_stream)
@@ -56,7 +56,15 @@ def ask(q: dict) -> dict:
         rec["usage"] = stats
         return originals[2](messages, options, stats)
 
+    improve = second_chance.improve
+
+    def second(*args, **kwargs):
+        result = improve(*args, **kwargs)
+        rec["selection"], rec["second_chance"] = result, result.second_chance   # the result the answer is written from
+        return result
+
     condense.prepare, answer.select_chunks, llm.chat_stream = prepare, select, chat_stream
+    second_chance.improve = second
     started = time.perf_counter()
     text, final, sources, error, searched_as, queries = [], None, [], None, None, []
     t_sources = t_first = None
@@ -79,6 +87,7 @@ def ask(q: dict) -> dict:
                 error = event["message"]
     finally:
         condense.prepare, answer.select_chunks, llm.chat_stream = originals
+        second_chance.improve = improve
     total = time.perf_counter() - started
     selection = rec.get("selection")
     reply = (final if final is not None else "".join(text)).strip()
@@ -87,6 +96,7 @@ def ask(q: dict) -> dict:
         "searched_as": searched_as or (queries[0] if queries else None),
         "best_rerank": selection.best_rerank if selection else None, "reranked": bool(selection and selection.reranked),
         "n_sent": len(selection.chunks) if selection else 0,
+        "second_chance": rec.get("second_chance"),
         "usage": rec["usage"], "regenerated": rec.get("calls", 0) > 1, "model_calls": rec.get("calls", 0),
         "times": {"prepare_s": rec.get("prepare_s"), "search_s": rec.get("search_s"),
                   "rerank_s": round(selection.timings["rerank"] / 1000, 2) if selection and "rerank" in selection.timings else None,

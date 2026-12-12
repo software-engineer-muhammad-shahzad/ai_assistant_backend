@@ -39,6 +39,7 @@ Run from `D:\ai_assitant`. `psql` is in `C:\Program Files\PostgreSQL\19\bin` (ad
 | 9 | `09_example_questions.sql` | `example_questions` (welcome-screen examples written from the knowledge base) |
 | 10 | `10_example_management.sql` | example questions: source, verified, hidden/shown, general questions, `example_removed` (removed questions are remembered) |
 | 11 | `11_login_sessions.sql` | `login_sessions` (last activity of every login: the server-side idle logout) |
+| 12 | `12_trigram.sql` | extension `pg_trgm` and its index on the chunk text (typo-tolerant search) |
 
 ```powershell
 cd D:\ai_assitant
@@ -54,6 +55,7 @@ $psql = "C:\Program Files\PostgreSQL\19\bin\psql.exe"
 & $psql -h localhost -p 5432 -U safety_app -d safety_ai -v ON_ERROR_STOP=1 -f backend\sql\postgres\09_example_questions.sql
 & $psql -h localhost -p 5432 -U safety_app -d safety_ai -v ON_ERROR_STOP=1 -f backend\sql\postgres\10_example_management.sql
 & $psql -h localhost -p 5432 -U safety_app -d safety_ai -v ON_ERROR_STOP=1 -f backend\sql\postgres\11_login_sessions.sql
+& $psql -h localhost -p 5432 -U safety_app -d safety_ai -v ON_ERROR_STOP=1 -f backend\sql\postgres\12_trigram.sql
 ```
 
 Every script can be run again: it only creates what is missing and prints `NOTICE: ... already exists, skipping`

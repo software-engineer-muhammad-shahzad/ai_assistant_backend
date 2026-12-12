@@ -29,7 +29,8 @@ ROOT = config.BACKEND_DIR.parent
 SETTING_NAMES = ("embed_model", "chat_model", "chat_think", "chat_num_ctx", "search_mode", "search_top_k", "min_similarity",
                  "relative_gap", "max_chunks", "pg_keyword_min_rank", "keyword_keep_top", "rrf_k", "chunk_size",
                  "chunk_overlap", "embed_batch_size", "ocr_langs", "rerank_enabled", "rerank_model_file", "rerank_candidates",
-                 "rerank_top_k", "rerank_min_score", "rerank_max_per_doc", "rerank_max_tokens")
+                 "rerank_top_k", "rerank_min_score", "rerank_max_per_doc", "rerank_max_tokens",
+                 "second_chance_enabled", "trigram_enabled")
 
 
 def apply_overrides(pairs: list[str]) -> None:
@@ -104,12 +105,14 @@ def prepare_search(q: dict):
 
 
 def run_question(q: dict) -> dict:
+    from backend.features.chat import second_chance
     from backend.features.search.selection import select_chunks
 
     started = time.perf_counter()
     prepared = prepare_search(q)
     tr = prepared.translation
     selection = select_chunks(prepared.search_text, None, prepared.english_query, scope=None, relaxed=False)
+    selection = second_chance.improve(selection, prepared.search_text, select_chunks)
     search_ms = round((time.perf_counter() - started) * 1000, 1)
 
     ranked = [r for r in selection.report if not r.get("extra")]      # the search ranking (the neighbour fetch is no search result)
@@ -130,7 +133,7 @@ def run_question(q: dict) -> dict:
         "translation": {"language": tr.language, "english_query": tr.english_query, "seconds": tr.seconds, "error": tr.error},
         "answers_because": selection.answers_because, "best_vector": selection.best_vector, "top_keyword": selection.top_keyword,
         "reranked": selection.reranked, "best_rerank": selection.best_rerank, "rerank_ms": selection.timings.get("rerank"),
-        "rerank_note": selection.rerank_note, "n_sent": len(selection.chunks),
+        "rerank_note": selection.rerank_note, "second_chance": selection.second_chance, "n_sent": len(selection.chunks),
         "selected": [{"doc": c["file_name"], "page": c["page_number"], "chunk_index": c["chunk_index"]} for c in selection.chunks],
         "top5": top5,
     }

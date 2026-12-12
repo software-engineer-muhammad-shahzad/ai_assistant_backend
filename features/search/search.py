@@ -101,12 +101,14 @@ def _new_candidate(chunk: dict) -> dict:
         "vector_rank": None,
         "keyword_score": None,
         "keyword_rank": None,
+        "trigram_rank": None,
         "rrf_score": 0.0,
     }
 
 
-def _merge(vector: list[dict], keyword: list[dict], query_vector, timings: dict) -> list[dict]:
-    """Reciprocal Rank Fusion of the two result lists, one candidate per chunk_id.
+def _merge(vector: list[dict], keyword: list[dict], query_vector, timings: dict,
+           trigram: list[dict] | None = None) -> list[dict]:
+    """Reciprocal Rank Fusion of the result lists, one candidate per chunk_id.
 
     rrf = sum over the lists that found the chunk of 1 / (RRF_K + rank).
     Every candidate gets a vector similarity: chunks found only by the keyword
@@ -122,6 +124,8 @@ def _merge(vector: list[dict], keyword: list[dict], query_vector, timings: dict)
         cand = by_id.setdefault(chunk["chunk_id"], _new_candidate(chunk))
         cand["keyword_score"] = chunk["keyword_score"]
         cand["keyword_rank"] = chunk["keyword_rank"]
+    for chunk in trigram or []:
+        by_id.setdefault(chunk["chunk_id"], _new_candidate(chunk))["trigram_rank"] = chunk["trigram_rank"]
     merge_ms = _ms(started)
 
     missing = [cid for cid, cand in by_id.items() if cand["vector_similarity"] is None]
@@ -143,6 +147,8 @@ def _merge(vector: list[dict], keyword: list[dict], query_vector, timings: dict)
             score += 1.0 / (settings.rrf_k + cand["vector_rank"])
         if cand["keyword_rank"] is not None:
             score += 1.0 / (settings.rrf_k + cand["keyword_rank"])
+        if cand["trigram_rank"] is not None:
+            score += 1.0 / (settings.rrf_k + cand["trigram_rank"])
         cand["rrf_score"] = round(score, 6)
     merged = sorted(
         by_id.values(),
@@ -189,4 +195,9 @@ def search_by_mode(
         started = time.perf_counter()
         keyword = keyword_search(question, top_k, owner_user, scope)
         timings["keyword"] = _ms(started)
-    return _merge(vector, keyword, query_vector, timings)
+    trigram: list[dict] = []
+    if mode == "hybrid" and settings.trigram_enabled:
+        started = time.perf_counter()
+        trigram = storage().chunks.trigram_search(question, top_k, owner_user, scope)
+        timings["trigram"] = _ms(started)
+    return _merge(vector, keyword, query_vector, timings, trigram)

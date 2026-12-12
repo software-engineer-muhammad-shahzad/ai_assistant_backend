@@ -143,7 +143,7 @@ def pinned_settings(monkeypatch, tmp_path, request):
     values = dict(
         pg_data_dir="", pg_keyword_min_rank=0.09, pg_disk_warn_free_percent=15.0,
         chat_model="test-model", chat_think=False, chat_num_ctx=4096, ollama_keep_alive="24h", answer_language="same_as_question", followup_suggestions=0, suggestion_temperature=0.7, more_suggestions_max_rounds=2, examples_enabled=False, example_min_score=0.6, examples_pages_per_question=20, examples_min_per_doc=3, examples_max_per_doc=15,
-        search_mode="hybrid", search_top_k=20, min_similarity=0.40, relative_gap=0.06, max_chunks=5,
+        search_mode="hybrid", second_chance_enabled=True, trigram_enabled=True, search_top_k=20, min_similarity=0.40, relative_gap=0.06, max_chunks=5,
         keyword_keep_top=2, rrf_k=60, rerank_enabled=False, rerank_model_path="", rerank_candidates=30, rerank_top_k=5, rerank_min_score=0.30, rerank_max_per_doc=0,
         chunk_size=1200, chunk_overlap=200, embed_batch_size=16,
         speech_enabled=True, stt_language="auto", stt_hindi_as_urdu=True, max_audio_seconds=60, max_audio_mb=10,

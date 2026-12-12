@@ -16,6 +16,8 @@ logger = logging.getLogger("rag.search")
 
 EF_SEARCH_MIN, EF_SEARCH_MAX = 40, 1000      # hnsw.ef_search = max(40, k * 4), at most what pgvector allows
 RANK_NORMALIZATION = 32                       # ts_rank_cd: rank / (rank + 1)
+TRIGRAM_MIN_WORD = 4                          # shorter words match too much by chance
+TRIGRAM_THRESHOLD = 0.45                      # word_similarity: "utiliaiton" still finds "utilization"
 
 
 def _access_filter(owner_user: str | None, params: dict, scope: dict | None = None) -> str:
@@ -121,6 +123,38 @@ class PostgresChunkSearch(ChunkSearch):
                 "SELECT chunk_id, (embedding <=> %(qv)s) FROM document_chunks WHERE chunk_id = ANY(%(ids)s::bigint[])",
                 {"qv": vector_of(query_vector), "ids": ids}).fetchall()
         return {int(cid): round(1 - float(dist), 3) for cid, dist in rows}
+
+    def trigram_search(self, question, top_k, owner_user, scope=None) -> list[dict]:
+        terms = [t for t in search_terms(question) if len(t) >= TRIGRAM_MIN_WORD]
+        if not terms:
+            return []
+        params: dict = {"terms": terms, "k": top_k}
+        access = _access_filter(owner_user, params, scope)
+        # A chunk scores the similarity of each word it (nearly) has, weighted by how rare the word is.
+        sql = (
+            "WITH hits AS (SELECT t.term, c.chunk_id, word_similarity(t.term, c.chunk_text) AS s "
+            "FROM unnest(%(terms)s::text[]) AS t(term) "
+            "JOIN document_chunks c ON c.chunk_text %%> t.term "
+            f"JOIN documents d ON d.doc_id = c.doc_id WHERE {access}), "
+            "weights AS (SELECT term, ln(1 + (SELECT count(*) FROM document_chunks)::float8 / count(*)) AS w "
+            "FROM hits GROUP BY term), "
+            "best AS (SELECT h.chunk_id, sum(h.s * w.w) AS score FROM hits h JOIN weights w USING (term) "
+            "GROUP BY h.chunk_id ORDER BY score DESC, h.chunk_id LIMIT %(k)s) "
+            "SELECT c.chunk_id, c.doc_id, d.file_name, c.page_number, c.chunk_index, c.chunk_text "
+            "FROM best b JOIN document_chunks c ON c.chunk_id = b.chunk_id JOIN documents d ON d.doc_id = c.doc_id "
+            "ORDER BY b.score DESC, c.chunk_id")
+        try:
+            with transaction() as conn:
+                conn.execute("SELECT set_config('pg_trgm.word_similarity_threshold', %s, true)", (str(TRIGRAM_THRESHOLD),))
+                rows = conn.execute(sql, params).fetchall()
+        except Exception as exc:
+            logger.error("Typo-tolerant search failed (%s); continuing without it. Has sql/postgres/12_trigram.sql "
+                         "been run?", str(exc).splitlines()[0][:200])
+            return []
+        return [{"chunk_id": int(chunk_id), "doc_id": int(doc_id), "file_name": file_name,
+                 "page_number": int(page) if page is not None else None, "chunk_index": int(index),
+                 "chunk_text": text, "trigram_rank": position}
+                for position, (chunk_id, doc_id, file_name, page, index, text) in enumerate(rows, start=1)]
 
     def keyword_query(self, question) -> str | None:
         return build_text_query(question)

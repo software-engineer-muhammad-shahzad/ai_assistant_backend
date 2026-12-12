@@ -188,13 +188,17 @@ def test_the_real_set_has_facts_for_every_answerable_question_and_a_new_version(
     from backend.eval import config
     from backend.eval.retrieval import load_set
     meta, rows = load_set(config.DEFAULT_SET)
-    assert meta["set_version"] == "dev-v6" and {"dev-v4", "dev-v5", "dev-v6"} <= set(meta["changes"])
+    assert meta["set_version"] == "dev-v7" and {"dev-v4", "dev-v5", "dev-v6", "dev-v7"} <= set(meta["changes"])
     for q in rows:
         if q["answerable"]:
             assert q["answer_facts"] and all(isinstance(f, list) and f and all(isinstance(v, str) and v for v in f) for f in q["answer_facts"])
         else:
             assert isinstance(q["forbidden"], list)
-    assert sum(1 for q in rows if q["answerable"]) == 24 and sum(1 for q in rows if not q["answerable"]) == 8
+    originals, variants = [q for q in rows if "variant_of" not in q], [q for q in rows if "variant_of" in q]
+    assert sum(1 for q in originals if q["answerable"]) == 24 and sum(1 for q in originals if not q["answerable"]) == 8
+    by_id = {q["id"]: q for q in originals}                                    # a variant asks the same thing as its original
+    assert all(q["variant"] in ("reworded", "typo") and q["answerable"] == by_id[q["variant_of"]]["answerable"] for q in variants)
+    assert sum(1 for q in variants if q["answerable"]) == 24 and sum(1 for q in variants if not q["answerable"]) == 3
     q32 = next(q for q in rows if q["id"] == 32)                                                  # an English follow-up in an Urdu chat
     assert q32["lang"] == "en" and q32["history"][0]["content"].strip()[0] > "؀" and "LEL".lower() in [v.lower() for f in q32["answer_facts"] for v in f]
     q12 = next(q for q in rows if q["id"] == 12)

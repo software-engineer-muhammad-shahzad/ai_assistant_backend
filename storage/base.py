@@ -186,6 +186,11 @@ class ChunkSearch(ABC):
         (other users' uploads, documents that are not READY or expired) are never searched."""
 
     @abstractmethod
+    def trigram_search(self, question: str, top_k: int, owner_user: str | None, scope: dict | None = None) -> list[dict]:
+        """Typo-tolerant word search, best first: chunk_id, doc_id, file_name, page_number, chunk_index, chunk_text,
+        trigram_rank (1 = best). [] when it cannot run."""
+
+    @abstractmethod
     def document_chunks(self, doc_id: int) -> list[dict]:
         """Every chunk of one document in reading order: page_number, chunk_index, chunk_text."""
 
