@@ -215,7 +215,7 @@ def wording_tally(results: list[dict]) -> dict:
 def report_md(run: dict, cmp_text: str | None) -> str:
     r = run["run"]
     results = run["questions"]
-    out = [f"# Answer-quality evaluation  {r['timestamp']}", "",
+    out = [f"# Answer-quality evaluation  {r['timestamp']}" + ("  (QUICK run: a subset of the set)" if r.get("quick") else ""), "",
            f"* question set: `{r['set']}` version **{r['set_version']}** ({len(results)} questions)",
            f"* git commit: {r['git']['commit']}{' (uncommitted changes present)' if r['git']['dirty'] else ''}",
            f"* database: {r['database']} (never the chatbot database); chat model **{run['settings']['chat_model']}**, "
@@ -286,6 +286,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--corpus", type=Path, default=config.CORPUS_DIR)
     ap.add_argument("--reingest", action="store_true")
     ap.add_argument("--only", "--ids", dest="only", help="only these question ids, e.g. 17,19,20 (a partial run; do not save a baseline from it)")
+    ap.add_argument("--quick", action="store_true", help="only the questions marked quick in the set (the routine check)")
     ap.add_argument("--save-baseline", metavar="NAME")
     ap.add_argument("--compare", metavar="NAME")
     ap.add_argument("--config", action="append", default=[], metavar="NAME=VALUE", help="change a setting for this run only")
@@ -296,6 +297,12 @@ def main(argv: list[str] | None = None) -> int:
     apply_overrides(args.config)                      # (an explicit --config followup_suggestions=3 still wins)
     meta, rows = load_set(args.set)
     set_version = meta.get("set_version") or metrics.NO_VERSION
+    if args.only and args.quick:
+        raise SystemExit("Use --quick or --only, not both.")
+    if args.quick:
+        rows = metrics.quick_only(rows)
+        if not rows:
+            raise SystemExit("No question in this set is marked quick.")
     if args.only:
         wanted = {int(x) for x in args.only.split(",")}
         rows = [q for q in rows if q["id"] in wanted]
@@ -308,7 +315,7 @@ def main(argv: list[str] | None = None) -> int:
         if not path.is_file():
             raise SystemExit(f"No baseline '{args.compare}' in {config.BASELINE_DIR}")
         old = json.loads(path.read_text(encoding="utf-8"))
-        problem = metrics.not_comparable(old["run"].get("set_version"), set_version)
+        problem = metrics.not_comparable_runs(old, set_version, args.quick, [q["id"] for q in rows])
         if problem:
             raise SystemExit(f"Cannot compare with '{args.compare}'. {problem}")
     if args.save_baseline and (config.BASELINE_DIR / f"{args.save_baseline}.json").exists():
@@ -335,7 +342,7 @@ def main(argv: list[str] | None = None) -> int:
     run = {
         "run": {"kind": "answers", "timestamp": now.strftime("%Y-%m-%d %H:%M"), "git": git_state(), "set": str(args.set),
                 "set_version": set_version, "set_sha256": hashlib.sha256(args.set.read_bytes()).hexdigest(),
-                "database": config.EVAL_DATABASE, "minutes": minutes, "only": args.only},
+                "database": config.EVAL_DATABASE, "minutes": minutes, "only": args.only, "quick": args.quick},
         "settings": {k: getattr(config.settings, k) for k in ANSWER_SETTINGS},
         "corpus": {k: info[k] for k in ("skipped", "seconds", "fingerprint")},
         "overall": summarize(results),
@@ -344,7 +351,7 @@ def main(argv: list[str] | None = None) -> int:
         "questions": results,
     }
     cmp_text = compare_text(old, run, args.compare) if old else None
-    folder = config.RESULTS_DIR / (now.strftime("%Y-%m-%d_%H%M") + "_answers")
+    folder = config.RESULTS_DIR / (now.strftime("%Y-%m-%d_%H%M") + "_answers" + ("_quick" if args.quick else ""))
     (folder / "answers").mkdir(parents=True, exist_ok=True)
     (folder / "results.json").write_text(json.dumps(run, indent=2, ensure_ascii=False), encoding="utf-8")
     (folder / "report.md").write_text(report_md(run, cmp_text), encoding="utf-8")

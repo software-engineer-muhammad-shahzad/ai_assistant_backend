@@ -111,6 +111,26 @@ def split_set(rows: list[dict]) -> tuple[dict, list[dict]]:
     return meta, questions
 
 
+def quick_only(rows: list[dict]) -> list[dict]:
+    """The questions marked "quick": the routine check (--quick). The full set is for milestones."""
+    return [q for q in rows if q.get("quick")]
+
+
+def not_comparable_runs(old: dict, set_version: str, quick: bool, ids: list) -> str | None:
+    """None when this run (set version, --quick or not, question ids) may be compared with the saved run `old`."""
+    old_quick = bool(old["run"].get("quick"))
+    if old_quick != quick:
+        name = lambda q: "a QUICK run (--quick)" if q else "a FULL run"
+        return (f"The baseline is {name(old_quick)} and this is {name(quick)}: they measure different questions. "
+                "Compare quick with quick and full with full.")
+    problem = not_comparable(old["run"].get("set_version"), set_version)
+    if problem:
+        return problem
+    if quick and sorted(q["id"] for q in old["questions"]) != sorted(ids):
+        return "The quick questions have changed since this baseline: save a new quick baseline."
+    return None
+
+
 def not_comparable(old_version: str | None, new_version: str | None) -> str | None:
     """None when two runs may be compared; otherwise the message to show. Baselines of different set
     versions measure different questions, so their numbers say nothing about each other."""
@@ -155,6 +175,8 @@ def validate_set(rows: list[dict]) -> list[str]:
             problems.append(f"{where}: an answerable question needs at least one expected item")
         if q.get("answerable") is False and expected:
             problems.append(f"{where}: an unanswerable question must have an empty expected list")
+        if not isinstance(q.get("quick", False), bool):
+            problems.append(f"{where}: quick must be true or false")
         category = q.get("category")
         if category is not None:
             if category not in CATEGORIES:

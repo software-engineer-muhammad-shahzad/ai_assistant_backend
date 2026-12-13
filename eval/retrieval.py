@@ -217,7 +217,7 @@ def compare_text(old: dict, new: dict, old_name: str) -> str:
 
 def report_md(run: dict, cmp_text: str | None) -> str:
     s, r = run["settings"], run["run"]
-    out = [f"# Retrieval evaluation  {r['timestamp']}", "",
+    out = [f"# Retrieval evaluation  {r['timestamp']}" + ("  (QUICK run: a subset of the set)" if r.get("quick") else ""), "",
            f"* question set: `{r['set']}` version **{r['set_version']}** (sha256 {r['set_sha256'][:12]}), {len(run['questions'])} questions",
            f"* git commit: {r['git']['commit']}{' (uncommitted changes present)' if r['git']['dirty'] else ''}",
            f"* evaluation database: {r['database']} (never the chatbot database)", "", "## Scorecard (per language)", "", "```", scorecard(run["metrics"]), "```", "",
@@ -263,6 +263,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--corpus", type=Path, default=config.CORPUS_DIR, help="folder with the documents (default: EVAL_CORPUS_DIR)")
     ap.add_argument("--reingest", action="store_true", help="ingest again even if nothing changed")
     ap.add_argument("--check-set", action="store_true", help="only check the expected phrases against the corpus (no database)")
+    ap.add_argument("--quick", action="store_true", help="only the questions marked quick in the set (the routine check)")
     ap.add_argument("--save-baseline", metavar="NAME", help="keep this run as a baseline under EVAL_BASELINE_DIR")
     ap.add_argument("--compare", metavar="NAME", help="compare with a saved baseline")
     ap.add_argument("--config", action="append", default=[], metavar="NAME=VALUE",
@@ -276,13 +277,17 @@ def main(argv: list[str] | None = None) -> int:
     set_version = meta.get("set_version") or metrics.NO_VERSION
     if args.check_set:
         return check_set(rows, args.corpus)
+    if args.quick:
+        rows = metrics.quick_only(rows)
+        if not rows:
+            raise SystemExit("No question in this set is marked quick.")
     old = None
     if args.compare:
         path = config.BASELINE_DIR / f"{args.compare}.json"
         if not path.is_file():
             raise SystemExit(f"No baseline '{args.compare}' in {config.BASELINE_DIR}")
         old = json.loads(path.read_text(encoding="utf-8"))
-        problem = metrics.not_comparable(old["run"].get("set_version"), set_version)
+        problem = metrics.not_comparable_runs(old, set_version, args.quick, [q["id"] for q in rows])
         if problem:
             raise SystemExit(f"Cannot compare with '{args.compare}'. {problem}")
     if args.save_baseline and (config.BASELINE_DIR / f"{args.save_baseline}.json").exists():
@@ -308,7 +313,7 @@ def main(argv: list[str] | None = None) -> int:
 
     now = datetime.now(ZoneInfo(config.settings.display_timezone))
     run = {
-        "run": {"timestamp": now.strftime("%Y-%m-%d %H:%M"), "git": git_state(), "set": str(args.set), "set_version": set_version,
+        "run": {"timestamp": now.strftime("%Y-%m-%d %H:%M"), "git": git_state(), "set": str(args.set), "set_version": set_version, "quick": args.quick,
                 "set_sha256": hashlib.sha256(args.set.read_bytes()).hexdigest(), "database": config.EVAL_DATABASE},
         "settings": {k: getattr(config.settings, k) for k in SETTING_NAMES},
         "corpus": {k: info[k] for k in ("skipped", "seconds", "fingerprint", "checksums")},
@@ -317,7 +322,7 @@ def main(argv: list[str] | None = None) -> int:
         "questions": results,
     }
     cmp_text = compare_text(old, run, args.compare) if old else None
-    folder = config.RESULTS_DIR / (now.strftime("%Y-%m-%d_%H%M") + "_retrieval")
+    folder = config.RESULTS_DIR / (now.strftime("%Y-%m-%d_%H%M") + "_retrieval" + ("_quick" if args.quick else ""))
     (folder / "details").mkdir(parents=True, exist_ok=True)
     (folder / "results.json").write_text(json.dumps(run, indent=2, ensure_ascii=False), encoding="utf-8")
     (folder / "report.md").write_text(report_md(run, cmp_text), encoding="utf-8")
