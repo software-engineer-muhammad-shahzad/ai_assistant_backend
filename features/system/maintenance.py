@@ -5,7 +5,8 @@ Every 24 hours (first run shortly after start-up):
   1. writes PERMISSION_EXPIRED to the audit log for each temporary permission that
      ended (once per grant),
   2. removes expired users' documents (database rows and files),
-  3. writes a STORAGE_WARNING audit event (once per day) when less than PG_DISK_WARN_FREE_PERCENT of the disk is free.
+  3. removes answer feedback older than FEEDBACK_KEEP_MONTHS,
+  4. writes a STORAGE_WARNING audit event (once per day) when less than PG_DISK_WARN_FREE_PERCENT of the disk is free.
 Each step is separate: one failing does not stop the others.
 
 It NEVER deletes or archives chats or audit rows: those leave the database only when an administrator
@@ -18,6 +19,7 @@ import threading
 import time
 
 from backend.features.documents import user_files
+from backend.features.feedback import service as feedback
 from backend.features.permissions import service as permissions_service
 
 INTERVAL_SECONDS = 24 * 3600
@@ -36,6 +38,7 @@ def run_once() -> None:
     steps = (
         ("permission expiry", permissions_service.log_expired_grants),
         ("expired uploads", user_files.remove_expired_uploads),
+        ("old feedback", feedback.purge_old),
         ("storage warning", check_storage),
     )
     for name, step in steps:

@@ -7,6 +7,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import psycopg
 import pytest
 
 import pg_support
@@ -477,3 +478,21 @@ def test_the_new_database_is_created_like_the_old_one():
     icu = text({"encoding": "UTF8", "provider": "i", "collate": "C", "ctype": "C", "locale": "en-US", "icu_rules": None})
     assert "LOCALE_PROVIDER icu" in icu and "ICU_LOCALE 'en-US'" in icu
 
+
+# ------------------------------------------------------------------ a database without the newer tables
+
+def test_a_database_without_a_newer_table_still_backs_up_and_restores(root, data, db, capsys):
+    """Before 14_feedback.sql is run (and for backups made before it existed) the table is simply not there."""
+    with psycopg.connect(host=settings.pg_host, port=settings.pg_port, dbname=settings.pg_database, user=settings.pg_user,
+                         password=settings.pg_password or None, autocommit=True) as conn:
+        definition = (Path(__file__).resolve().parents[1] / "sql" / "postgres" / "14_feedback.sql").read_text("utf-8")
+        conn.execute("DROP TABLE answer_feedback")
+        try:
+            assert backup.main([]) == 0, capsys.readouterr().out
+            [folder] = backup.backups(root)
+            rows = backup.read_manifest(folder)["rows"]
+            assert "answer_feedback" not in rows and set(rows) == set(backup.tables_of(rows))
+            assert backup.main(["--test-restore", str(folder)]) == 0, capsys.readouterr().out
+            assert restore.choose_backup("latest")[0] == folder
+        finally:
+            conn.execute(definition)                        # the other tests need the table again

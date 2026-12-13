@@ -21,6 +21,7 @@ from backend.features.documents.ingestion.worker import requeue_unfinished, star
 from backend.features.documents.my_router import router as my_documents_router
 from backend.features.documents.router import router as documents_router
 from backend.features.examples.router import router as examples_router
+from backend.features.feedback.router import router as feedback_router
 from backend.features.permissions.router import router as permissions_router
 from backend.features.search import rerank
 from backend.features.search.router import router as search_router
@@ -72,7 +73,7 @@ api = APIRouter(prefix="/api")
 for feature_router in (
     auth_router, users_router, departments_router, permissions_router, audit_router,
     storage_usage_router, documents_router, my_documents_router, search_router, chat_router, chat_history_router, archives_router,
-    speech_router, health_router, examples_router,
+    speech_router, health_router, examples_router, feedback_router,
 ):
     api.include_router(feature_router)
 

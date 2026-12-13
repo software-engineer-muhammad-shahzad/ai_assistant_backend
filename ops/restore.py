@@ -30,9 +30,10 @@ APP_HEALTH_URL = "http://localhost:8000/api/health"
 APP_CHECK_SECONDS = 3
 TASK_NAME = "AI Safety Assistant backup"
 CONFIRM_WORD = "RESTORE"
-# (table, identity column) in the order of TABLES
-KEYS = dict(zip(TABLES, ("department_id", "user_id", "grant_id", "audit_id", "session_id", "message_id", "doc_id",
-                         "chunk_id")))
+# the identity column of every table of TABLES
+KEYS = {"departments": "department_id", "app_users": "user_id", "user_permissions": "grant_id", "audit_log": "audit_id",
+        "chat_sessions": "session_id", "chat_messages": "message_id", "answer_feedback": "feedback_id",
+        "documents": "doc_id", "document_chunks": "chunk_id"}
 
 
 def say(text: str = "") -> None:
@@ -72,7 +73,7 @@ def choose_backup(name: str) -> tuple[Path, dict]:
         if not folder.is_dir():
             raise BackupError(f"there is no backup folder {folder}")
     manifest = backup.read_manifest(folder)
-    if manifest is None or set(manifest.get("rows", {})) != set(TABLES):
+    if manifest is None or set(manifest.get("rows", {})) != set(backup.tables_of(manifest.get("rows", {}))):
         raise BackupError(f"{folder.name} is not a complete backup (the manifest is missing or unreadable)")
     if not (folder / backup.DUMP_NAME).is_file():
         raise BackupError(f"{backup.DUMP_NAME} is missing in {folder.name}")
@@ -84,10 +85,10 @@ def choose_backup(name: str) -> tuple[Path, dict]:
     return folder, manifest
 
 
-def readable_dump_list(dump: Path) -> str:
-    """pg_restore --list of the dump (proves it is readable and holds the data of every table)."""
+def readable_dump_list(dump: Path, tables: list[str]) -> str:
+    """pg_restore --list of the dump (proves it is readable and holds the data of every one of `tables`)."""
     listing = backup._checked([backup._tool("pg_restore"), "--list", str(dump)], backup._environment(None))
-    missing = [t for t in TABLES if f"TABLE DATA public {t} " not in listing]
+    missing = [t for t in tables if f"TABLE DATA public {t} " not in listing]
     if missing:
         raise BackupError(f"the dump holds no data entry for: {', '.join(missing)}")
     return listing
@@ -230,7 +231,8 @@ def check_restored(database: str, manifest: dict) -> list[str]:
     problems: list[str] = []
     with _app_connect(database) as conn:
         say(f"  {'table':<20}{'backup':>8}{'restored':>10}{'highest id':>12}{'next id':>9}")
-        for table in TABLES:
+        tables = backup.tables_of(manifest["rows"])
+        for table in tables:
             key = KEYS[table]
             count, highest = conn.execute(f"SELECT COUNT(*), COALESCE(MAX({key}), 0) FROM public.{table}").fetchone()
             sequence = conn.execute("SELECT pg_get_serial_sequence(%s, %s)", (f"public.{table}", key)).fetchone()[0]
@@ -260,7 +262,7 @@ def check_restored(database: str, manifest: dict) -> list[str]:
         say(f"  vector search: {len(hits)} result(s){'' if good else '   WRONG'}")
         if not good:
             problems.append("the vector search did not find the stored embedding")
-        for table in TABLES:
+        for table in tables:
             conn.execute(f"ANALYZE public.{table}")
         say("  ANALYZE done")
     return problems
@@ -294,7 +296,7 @@ def _show_plan(folder: Path, manifest: dict, database: str) -> None:
     now = current_counts(database)
     say(f"  {'table':<20}{'in backup':>10}{'in the database now':>22}")
     for table in TABLES:
-        say(f"  {table:<20}{manifest['rows'][table]:>10}{now[table]:>22}")
+        say(f"  {table:<20}{manifest['rows'].get(table, '-'):>10}{now[table]:>22}")
     say("")
     say("Plan:")
     say("  1. pause the scheduled backup task")
@@ -395,7 +397,7 @@ def restore(name: str) -> int:
         if backend_is_running():
             raise BackupError(f"the application is running ({APP_HEALTH_URL} answers): stop the backend first")
         folder, manifest = choose_backup(name)
-        listing = readable_dump_list(folder / backup.DUMP_NAME)
+        listing = readable_dump_list(folder / backup.DUMP_NAME, backup.tables_of(manifest["rows"]))
         # b. show and confirm
         _show_plan(folder, manifest, database)
         try:

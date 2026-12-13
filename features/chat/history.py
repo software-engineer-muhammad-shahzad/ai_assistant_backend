@@ -12,6 +12,7 @@ from backend.core.config import settings
 from backend.core.timeutil import iso, utcnow
 from backend.features.archives import files as archive_files
 from backend.features.chat.sources import sanitize as sources_sanitize
+from backend.features.feedback import service as feedback
 from backend.storage import storage
 
 HISTORY_MESSAGES = 6          # how many saved messages go to the model as the conversation so far
@@ -167,7 +168,9 @@ def get_chat(user_id: int, session_id: int, owner: str = "") -> dict:
     chunk_ids = [s["chunk_id"] for m in messages for s in m["used_sources"] or [] if s.get("chunk_id") is not None]
     texts = storage().chunks.texts(chunk_ids) if chunk_ids else {}
     selection, dropped = sources_sanitize(session["search_in"], owner)
-    return {**_session_out(session), "messages": [_message_out(m, texts) for m in messages],
+    ratings = feedback.for_chat(session_id, user_id)
+    return {**_session_out(session),
+            "messages": [{**_message_out(m, texts), "feedback": ratings.get(int(m["message_id"]))} for m in messages],
             "attached": attachment_state(owner, session["attached_file_name"]),
             "sources": selection, "sources_dropped": dropped}
 

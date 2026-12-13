@@ -174,6 +174,10 @@ class Settings:
     # A month is the calendar month in DISPLAY_TIMEZONE.
     chat_keep_months: int = int(os.getenv("CHAT_KEEP_MONTHS") or "2")
     audit_keep_months: int = int(os.getenv("AUDIT_KEEP_MONTHS") or "2")
+    # Thumbs up / down on answers is kept longer than chats: it is what the system is improved from
+    feedback_keep_months: int = int(os.getenv("FEEDBACK_KEEP_MONTHS") or "12")
+    # "Add to test set" on the Feedback page writes here (outside Git)
+    feedback_candidates_file: str = os.getenv("FEEDBACK_CANDIDATES_FILE") or r"D:\safety_eval\sets\feedback_candidates.jsonl"
     archive_dir: str = os.getenv("ARCHIVE_DIR") or r"D:\ai_assitant\archives"
 
     # Backups (python -m backend.ops.backup): one folder per run in BACKUP_DIR (outside the project); the newest
@@ -290,6 +294,9 @@ if settings.doc_full_text_max_chars < 2000:
 if settings.chat_keep_months < 1:
     print("[config] CHAT_KEEP_MONTHS must be at least 1; using 2.", flush=True)
     settings.chat_keep_months = 2
+if settings.feedback_keep_months < 1:
+    print("[config] FEEDBACK_KEEP_MONTHS must be at least 1; using 12.", flush=True)
+    settings.feedback_keep_months = 12
 if settings.audit_keep_months < 1:
     print("[config] AUDIT_KEEP_MONTHS must be at least 1; using 2.", flush=True)
     settings.audit_keep_months = 2

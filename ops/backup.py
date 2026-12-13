@@ -39,8 +39,11 @@ MANIFEST_NAME = "manifest.json"
 LOG_NAME = "backup.log"
 INCOMPLETE = ".incomplete"
 FOLDER_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}_\d{4}(_\d{2})?$")
-TABLES = ("departments", "app_users", "user_permissions", "audit_log", "chat_sessions", "chat_messages", "documents",
+TABLES = ("departments", "app_users", "user_permissions", "audit_log", "chat_sessions", "chat_messages", "answer_feedback", "documents",
           "document_chunks")
+# Tables added after the first backups were made: a database (or an older backup) may not have them yet. Every other
+# table must be there.
+OPTIONAL_TABLES = ("answer_feedback",)          # sql/postgres/14_feedback.sql
 PG_MAJOR = 19
 PAKISTAN = timezone(timedelta(hours=5))            # Pakistan has no daylight saving time
 DUMP_TIMEOUT_SECONDS = 3600
@@ -53,6 +56,11 @@ RESTORE_DATABASE = "restore_check"
 
 class BackupError(Exception):
     """Why a run failed. The message is one line and holds no secret."""
+
+
+def tables_of(rows: dict) -> list[str]:
+    """The tables a backup (its manifest's row counts) must hold, in the order of TABLES."""
+    return [t for t in TABLES if t in rows or t not in OPTIONAL_TABLES]
 
 
 # ====================================================================== helpers
@@ -195,7 +203,9 @@ def _dump(folder: Path) -> dict:
         snapshot = conn.execute("SELECT pg_export_snapshot()").fetchone()[0]
         database_size = int(conn.execute("SELECT pg_database_size(current_database())").fetchone()[0])
         server_version = conn.execute("SHOW server_version").fetchone()[0]
-        rows = {t: int(conn.execute(f"SELECT COUNT(*) FROM public.{t}").fetchone()[0]) for t in TABLES}
+        present = [t for t in TABLES if t not in OPTIONAL_TABLES
+                   or conn.execute("SELECT to_regclass(%s)", (f"public.{t}",)).fetchone()[0] is not None]
+        rows = {t: int(conn.execute(f"SELECT COUNT(*) FROM public.{t}").fetchone()[0]) for t in present}
         _checked([pg_dump, "-Fc", "--no-password", f"--snapshot={snapshot}", "-h", settings.pg_host,
                   "-p", str(settings.pg_port), "-U", settings.pg_user, "-f", str(dump), settings.pg_database],
                  _environment(settings.pg_password))
@@ -203,7 +213,7 @@ def _dump(folder: Path) -> dict:
     if not dump.is_file() or dump.stat().st_size == 0:
         raise BackupError("pg_dump reported success but wrote no dump file")
     listing = _checked([pg_restore, "--list", str(dump)], _environment(None))
-    missing = [t for t in TABLES if not re.search(rf"\bTABLE DATA public {t}\b", listing)]
+    missing = [t for t in rows if not re.search(rf"\bTABLE DATA public {t}\b", listing)]
     if missing:
         raise BackupError(f"the dump is readable but holds no data entry for: {', '.join(missing)}")
     return {"database": {"name": settings.pg_database, "server_version": server_version, "size_bytes": database_size},
@@ -346,7 +356,7 @@ def _restore_and_check(folder: Path, manifest: dict, port: int) -> list[str]:
         print(f"  restored into {RESTORE_DATABASE} on {TEST_SERVER_HOST}:{port}", flush=True)
         with _connect(port, RESTORE_DATABASE) as conn:
             print(f"  {'table':<20}{'manifest':>10}{'restored':>10}")
-            for table in TABLES:
+            for table in tables_of(manifest["rows"]):
                 expected = manifest["rows"].get(table)
                 found = conn.execute(f"SELECT COUNT(*) FROM public.{table}").fetchone()[0]
                 print(f"  {table:<20}{expected!s:>10}{found:>10}" + ("" if expected == found else "   DIFFERENT"))

@@ -7,7 +7,7 @@ from pathlib import Path
 SQL_DIR = Path(__file__).resolve().parents[1] / "sql" / "postgres"
 HOST = "127.0.0.1"
 DATABASE = "test_safety_ai"
-TABLES = ("login_sessions", "user_permissions", "example_questions", "example_removed", "audit_log", "chat_messages", "chat_sessions", "document_chunks", "documents",
+TABLES = ("answer_feedback", "login_sessions", "user_permissions", "example_questions", "example_removed", "audit_log", "chat_messages", "chat_sessions", "document_chunks", "documents",
           "app_users", "departments")
 
 

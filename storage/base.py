@@ -566,6 +566,48 @@ class ExampleStore(ABC):
         """For the admin page: [{doc_id, file_name, question | None}]; the general questions come last with doc_id None."""
 
 
+class FeedbackStore(ABC):
+    """Thumbs up / down on answers (table answer_feedback). A row is a self-contained snapshot."""
+
+    @abstractmethod
+    def answer_of(self, user_id: int, session_id: int, message_id: int) -> dict | None:
+        """The snapshot of a saved answer, only when the chat is the user's own and not deleted: question, answer,
+        search_query, sources, model, answer_found, number_check."""
+
+    @abstractmethod
+    def get(self, message_id: int, user_id: int) -> dict | None: ...
+
+    @abstractmethod
+    def get_by_id(self, feedback_id: int) -> dict | None: ...
+
+    @abstractmethod
+    def of_session(self, session_id: int, user_id: int) -> list[dict]: ...
+
+    @abstractmethod
+    def add(self, values: dict) -> int: ...
+
+    @abstractmethod
+    def change(self, feedback_id: int, values: dict) -> bool: ...
+
+    @abstractmethod
+    def remove(self, message_id: int, user_id: int) -> bool: ...
+
+    @abstractmethod
+    def page(self, page: int, page_size: int, **filters) -> tuple[list[dict], int]:
+        """Newest first. Filters: rating, reason, document, department_id, status, date_from, date_to."""
+
+    @abstractmethod
+    def weekly(self, since: datetime, time_zone: str) -> list[tuple]:
+        """[(Monday of the week in time_zone, thumbs up, thumbs down)]."""
+
+    @abstractmethod
+    def documents(self) -> tuple[list[str], list[str]]:
+        """(document names in thumbs-down feedback, names of the READY knowledge documents)."""
+
+    @abstractmethod
+    def purge(self, before: datetime) -> int: ...
+
+
 @dataclass
 class Storage:
     """Everything the application needs from its database. Get it with backend.storage.storage()."""
@@ -580,3 +622,4 @@ class Storage:
     health: DatabaseHealth
     monitor: StorageMonitor
     examples: ExampleStore
+    feedback: FeedbackStore

@@ -18,6 +18,7 @@ def build_storage() -> Storage:
     from backend.storage.postgres.departments import PostgresDepartmentStore
     from backend.storage.postgres.documents import PostgresDocumentStore
     from backend.storage.postgres.examples import PostgresExampleStore
+    from backend.storage.postgres.feedback import PostgresFeedbackStore
     from backend.storage.postgres.health import PostgresHealth
     from backend.storage.postgres.monitor import PostgresStorageMonitor
     from backend.storage.postgres.permissions import PostgresPermissionStore
@@ -36,4 +37,5 @@ def build_storage() -> Storage:
         health=PostgresHealth(),
         monitor=PostgresStorageMonitor(),
         examples=PostgresExampleStore(),
+        feedback=PostgresFeedbackStore(),
     )
