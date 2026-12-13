@@ -5,11 +5,14 @@ whatever the earlier messages of the chat were. After the answer is finished it 
 letters); a mismatch is regenerated once (features/chat/answer.py)."""
 from __future__ import annotations
 
+import re
+
 from backend.core.config import settings
 
 URDU, ENGLISH, OTHER = "urdu", "english", "other"
 
 URDU_MIN = 0.5        # an Urdu answer: at least half of the letters in Urdu script (technical terms stay English)
+URDU_WORDS_MIN = 0.4  # ... or at least this share of its WORDS (English terms are much longer than Urdu words)
 ENGLISH_MAX = 0.1     # an English answer: almost no Urdu script
 MIN_LETTERS = 12      # a shorter answer (a code, a name, one number) is not judged
 
@@ -42,11 +45,33 @@ def wanted(detected: str) -> str:
     return question_language(detected)
 
 
+# what may stay in Latin letters inside an Urdu sentence without making it English
+_MAY_STAY = (
+    re.compile(r"“[^”]*”\s*\([^()\n]*\)"),                  # a quoted source sentence with its file and page
+    re.compile(r"\([^()\u0600-\u06FF]*\)"),                    # an English gloss in brackets: (Next calibration due)
+    re.compile(r"\S+\.(?:pdf|docx?|pptx?|xlsx?|txt)\b", re.I),  # document names
+    re.compile(r"\b(?=[\w/-]*\d)[\w/-]+"),                      # codes: GD4-77213, PBR-138
+    re.compile(r"\b[A-Z]{2,}(?:-[A-Z]+)*\b"),                   # abbreviations: PPE, LEL, SIMS
+)
+
+
+def urdu_word_share(text: str) -> float:
+    """Share of the words written in Urdu script, not counting codes, abbreviations, document names and bracketed glosses."""
+    for pattern in _MAY_STAY:
+        text = pattern.sub(" ", text or "")
+    words = [w for w in re.split(r"[^\w\u064B-\u065F\u0670]+", text) if any(c.isalpha() for c in w)]
+    return sum(1 for w in words if any(_is_arabic_script(c) for c in w)) / len(words) if words else 0.0
+
+
+def is_urdu(answer: str) -> bool:
+    """Mainly Urdu: by letters, or (an Urdu sentence full of English terms and codes) by words."""
+    return arabic_share(answer) >= URDU_MIN or urdu_word_share(answer) >= URDU_WORDS_MIN
+
+
 def mismatch(expected: str, answer: str) -> bool:
     """True when a finished answer is clearly in the other language (Urdu expected but mainly Latin letters, or the opposite)."""
     if expected not in (URDU, ENGLISH):
         return False
     if sum(1 for c in answer or "" if c.isalpha()) < MIN_LETTERS:
         return False
-    share = arabic_share(answer)
-    return share < URDU_MIN if expected == URDU else share > ENGLISH_MAX
+    return not is_urdu(answer) if expected == URDU else arabic_share(answer) > ENGLISH_MAX

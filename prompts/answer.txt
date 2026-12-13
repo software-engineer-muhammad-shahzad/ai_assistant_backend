@@ -10,5 +10,8 @@ Answer language: write your whole answer in English, even if the question or ear
 [language-retry-urdu]
 IMPORTANT, last warning: your previous answer was NOT in Urdu. The question is in Urdu, so rewrite the whole answer now in Urdu (Urdu script) and do not use English sentences. Only technical terms, abbreviations, document names and codes (PPE, LEL, SIMS, Type Cdr, PBR-138 B, SOR, HIRM) stay in English. Write every number with the digits 0-9. If the answer is not in the context, write exactly: {not_found}
 
+[number-retry]
+IMPORTANT, last warning: your previous answer contained numbers that are NOT in the context: {values}. Use only numbers that are written in the context, copied exactly, with their words such as "at least", "not more than" or "within". Never turn a value into a range. If the context gives no number for something, write no number for it.
+
 [language-retry-english]
 IMPORTANT, last warning: your previous answer was NOT in English. Rewrite the whole answer now in English, whatever the language of earlier messages in this chat. Do not use Urdu script.

@@ -71,6 +71,10 @@ class Settings:
     # Language of the answer to an Urdu / mixed question: "english" or "same_as_question"
     answer_language: str = os.getenv("ANSWER_LANGUAGE", "same_as_question").strip().lower()
 
+    # The answer itself: temperature 0 and a fixed seed, so the same question with the same sources gives the same answer
+    answer_temperature: float = float(os.getenv("ANSWER_TEMPERATURE") or "0")
+    answer_seed: int = int(os.getenv("ANSWER_SEED") or "42")
+
     # Suggested follow-up questions under an answer (written by the same chat model, in the
     # same call as the answer). 0 = off, at most 5.
     followup_suggestions: int = int(os.getenv("FOLLOWUP_SUGGESTIONS") or "3")

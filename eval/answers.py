@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 from backend.eval import answer_checks as ac, config, metrics
 from backend.eval.retrieval import SETTING_NAMES, apply_overrides, git_state, load_set
 
-ANSWER_SETTINGS = SETTING_NAMES + ("answer_language", "followup_suggestions", "condense_enabled", "rerank_device")
+ANSWER_SETTINGS = SETTING_NAMES + ("answer_language", "answer_temperature", "answer_seed", "followup_suggestions", "condense_enabled", "rerank_device")
 
 
 # ------------------------------------------------------------------------------------------------- one question
@@ -67,6 +67,7 @@ def ask(q: dict) -> dict:
     second_chance.improve = second
     started = time.perf_counter()
     text, final, sources, error, searched_as, queries = [], None, [], None, None, []
+    number_check = None
     t_sources = t_first = None
     try:
         for event in answer.stream_answer(q["question"], q.get("history") or [], owner_user=None):
@@ -79,6 +80,8 @@ def ask(q: dict) -> dict:
                 text.append(event["text"])
             elif kind == "final_answer":
                 final = event["text"]
+            elif kind == "number_check":
+                number_check = event["record"]
             elif kind == "search_used":
                 searched_as = event["text"]
             elif kind == "query":
@@ -97,7 +100,9 @@ def ask(q: dict) -> dict:
         "best_rerank": selection.best_rerank if selection else None, "reranked": bool(selection and selection.reranked),
         "n_sent": len(selection.chunks) if selection else 0,
         "second_chance": rec.get("second_chance"),
-        "usage": rec["usage"], "regenerated": rec.get("calls", 0) > 1, "model_calls": rec.get("calls", 0),
+        "usage": rec["usage"], "model_calls": rec.get("calls", 0),
+        "regenerated": rec.get("calls", 0) - (1 if number_check else 0) > 1,        # for the language
+        "number_check": number_check,
         "times": {"prepare_s": rec.get("prepare_s"), "search_s": rec.get("search_s"),
                   "rerank_s": round(selection.timings["rerank"] / 1000, 2) if selection and "rerank" in selection.timings else None,
                   "to_sources_s": round(t_sources, 2) if t_sources is not None else None,
@@ -233,7 +238,7 @@ def report_md(run: dict, cmp_text: str | None) -> str:
     out += [f"* `{w}`: Q{', Q'.join(str(i) for i in ids)}" for w, ids in tally.items()] or ["* none"]
     urdu_en = [x["id"] for x in results if x["lang"] in ("ur", "mixed")
                and ac.norm(x["answer"]).rstrip(".") in {ac.norm(s).rstrip(".") for s in ac.STANDARD_ENGLISH}]
-    urdu_std = [x["id"] for x in results if x["lang"] in ("ur", "mixed") and ac.arabic_share(x["answer"]) >= ac.URDU_MIN
+    urdu_std = [x["id"] for x in results if x["lang"] in ("ur", "mixed") and ac.language.is_urdu(x["answer"])
                 and ac.is_standard_not_found(x["answer"])]
     out += ["", "## Standard not-found sentences (English and Urdu)", "",
             "The app writes these sentences itself (features/chat/scopes.py); the Urdu ones are used for an Urdu or mixed question:", ""]
@@ -243,6 +248,15 @@ def report_md(run: dict, cmp_text: str | None) -> str:
     regen = [x["id"] for x in results if x.get("regenerated")]
     out += ["## Language safety net", "", f"The answer was regenerated once for the language in {len(regen)} of "
             f"{sum(1 for x in results if x.get('model_calls'))} model answers: {['Q%d' % i for i in regen] or 'none'}.", ""]
+    fired = [x for x in results if x.get("number_check")]
+    out += ["## Number check", "", f"Fired in {len(fired)} of {sum(1 for x in results if x.get('model_calls'))} model answers; "
+            f"sentences replaced by the source sentence: {sum(x['number_check'].get('replaced', 0) for x in fired)}, "
+            f"removed: {sum(x['number_check'].get('removed', 0) for x in fired)}.", ""]
+    for x in fired:
+        record = x["number_check"]
+        out.append(f"* **Q{x['id']}**: not in the sources: {record['unsupported']} -> {record.get('action')}; "
+                   f"sentence(s): {record.get('sentences')}")
+    out.append("")
     if cmp_text:
         out += ["## Comparison", "", "```", cmp_text, "```", ""]
     out += ["## Every question", ""]

@@ -452,6 +452,10 @@ class ChatStore(ABC):
         """Save the suggested follow-up questions of a saved answer (they arrive after the answer is saved)."""
 
     @abstractmethod
+    def set_number_check(self, session_id: int, message_id: int, record: dict) -> bool:
+        """Save what the number check found wrong in a saved answer (for review, never sent to the browser)."""
+
+    @abstractmethod
     def add_more_followups(self, session_id: int, message_id: int, questions: list[str], rounds: int) -> bool:
         """Append `questions` to the message's followups and set its more_rounds to `rounds` ("What else can I ask?")."""
 

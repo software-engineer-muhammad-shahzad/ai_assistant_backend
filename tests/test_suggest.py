@@ -54,7 +54,7 @@ def test_the_normal_suggestions_have_their_own_call_with_a_little_randomness(use
     fake_llm.say("Record the corrective action.", THREE)
     events = ask(user_client)
     answer_call, suggest_call = fake_llm.calls
-    assert answer_call["options"]["temperature"] == answer.LLM_OPTIONS["temperature"] == 0.2          # the answer stays deterministic
+    assert answer_call["options"]["temperature"] == 0 and answer_call["options"]["seed"] == 42    # the answer stays repeatable
     assert suggest_call["options"]["temperature"] == settings.suggestion_temperature == 0.7
     assert suggest_call["stream"] is False and suggest_call["think"] in (False, None)
     assert [e["questions"] for e in events if e["type"] == "followups"] == [THREE.split("\n")]

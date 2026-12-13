@@ -13,8 +13,11 @@ sends each event to the browser as one line of JSON (newline-delimited JSON):
                                                 the route saves it with the answer and does NOT send it to the browser)
     {"type": "sources", "sources": [{"file_name", "page", "similarity", "text"}, ...]}
     {"type": "token",   "text": "..."}        (many, the answer word by word)
-    {"type": "final_answer", "text": "..."}    (only when the answer had suggestions written as normal text;
-                                                the text replaces the streamed answer)
+    {"type": "final_answer", "text": "..."}    (only when the answer was changed after it was streamed: regenerated for its
+                                                language, or for a number the sources do not say; it replaces the streamed text)
+    {"type": "number_check", "record": {...}}  (internal: a number mismatch, saved with the answer; not sent to the browser)
+
+A sentence with a number is released only when the sources say that number (features/chat/number_guard.py).
     {"type": "done"}                           (the ANSWER is complete: the route saves it now)
     {"type": "followups", "questions": [...]}  (only when there are suggestions; arrives AFTER done, when the extra model call
                                                 is finished: the answer never waits for it)
@@ -30,7 +33,8 @@ from collections.abc import Iterator
 
 from backend.core import budget, llm, prompts
 from backend.core.config import settings
-from backend.features.chat import condense, docqa, followups, language, records, scopes, second_chance, sources as source_selection, suggest, translate
+from backend.features.chat import condense, docqa, followups, language, number_guard, records, scopes, second_chance, suggest, translate
+from backend.features.chat import sources as source_selection
 from backend.core.embeddings import EmbeddingError
 from backend.features.search.selection import Selection, select_chunks
 
@@ -38,10 +42,12 @@ HISTORY_MESSAGES = 6          # last messages of the conversation sent to the mo
 MAX_HISTORY_CHARS = 1500      # per history message, so the prompt fits num_ctx
 SOURCE_PREVIEW_CHARS = 1200   # text shown when a source chip is expanded (a whole chunk,
                               # so the reader can find the evidence for the answer)
-LLM_OPTIONS = {"temperature": 0.2}      # the context window is CHAT_NUM_CTX, set for every call in core/llm.py
+
 
 def llm_options() -> dict:
-    return dict(LLM_OPTIONS)
+    """For the answer: ANSWER_TEMPERATURE (0) and ANSWER_SEED, so the same question with the same sources gives the same
+    answer. The context window is CHAT_NUM_CTX, set for every call in core/llm.py."""
+    return {"temperature": settings.answer_temperature, "seed": settings.answer_seed}
 
 
 def _rank_key(chunk: dict):
@@ -51,7 +57,7 @@ def _rank_key(chunk: dict):
 
 def fit_messages(question: str, chunks: list[dict], history: list[dict], english_query: str | None = None,
                  non_english: bool = False, kind: str = "all", file_name: str | None = None,
-                 wanted: str | None = None, retry: bool = False) -> tuple[list[dict], list[dict]]:
+                 wanted: str | None = None, retry: bool = False, extra_rule: str = "") -> tuple[list[dict], list[dict]]:
     """(messages, chunks used): the prompt, shortened when it would not fit the window. Nothing is cut silently.
 
     Order: 1. the oldest history messages go, 2. the lowest-ranked chunks go (the best one always stays),
@@ -61,7 +67,7 @@ def fit_messages(question: str, chunks: list[dict], history: list[dict], english
     chunks = list(chunks)
 
     def build() -> list[dict]:
-        return build_messages(question, chunks, history, english_query, non_english, kind, file_name, wanted, retry)
+        return build_messages(question, chunks, history, english_query, non_english, kind, file_name, wanted, retry, extra_rule)
 
     messages = build()
     if budget.estimate_messages(messages) <= limit:
@@ -79,7 +85,7 @@ def fit_messages(question: str, chunks: list[dict], history: list[dict], english
     if budget.estimate_messages(messages) > limit:             # one chunk and the question alone are still too big
         clipped = True
         overhead = budget.estimate_messages(build_messages("", [{**chunks[0], "chunk_text": ""}], [], english_query,
-                                                           non_english, kind, file_name, wanted, retry))
+                                                           non_english, kind, file_name, wanted, retry, extra_rule))
         room = max(64, limit - overhead)
         question = budget.clip_text(question, room // 3)
         chunks[0] = {**chunks[0], "chunk_text": budget.clip_text(chunks[0]["chunk_text"],
@@ -98,7 +104,7 @@ def fit_messages(question: str, chunks: list[dict], history: list[dict], english
 NOT_FOUND = "I could not find this in the approved documents."
 
 PROMPT_PARTS = prompts.sections("answer.txt", ("system", "language-urdu", "language-english", "language-retry-urdu",
-                                               "language-retry-english"))   # a missing part stops the server at start-up
+                                               "language-retry-english", "number-retry"))   # a missing part stops the server at start-up
 SYSTEM_PROMPT = PROMPT_PARTS["system"]
 
 
@@ -157,7 +163,7 @@ def _clean_history(history: list[dict]) -> list[dict]:
 def build_messages(
     question: str, chunks: list[dict], history: list[dict], english_query: str | None = None,
     non_english: bool = False, kind: str = "all", file_name: str | None = None,
-    wanted: str | None = None, retry: bool = False,
+    wanted: str | None = None, retry: bool = False, extra_rule: str = "",
 ) -> list[dict]:
     """System message, recent history, then the context, the language rule and the question.
 
@@ -171,6 +177,8 @@ def build_messages(
     if wanted is None and non_english:
         wanted = language.ENGLISH
     rule = f"{language_rule(wanted, kind, retry)}\n\n" if wanted else ""
+    if extra_rule:
+        rule += f"{extra_rule}\n\n"
     user_message = f"Context:\n{context}\n\n{rule}Question: {question}"
     system = system_prompt(kind, file_name)
     if non_english and english_query:
@@ -290,22 +298,30 @@ def wants_suggestions(answer: str) -> bool:
 
 
 def _regenerate(question: str, chunks: list[dict], history: list[dict], tr: translate.Translation,
-                plan: source_selection.Plan, wanted: str) -> tuple[str, list[str]] | None:
-    """ONE more answer with the stronger language instruction: (the clean answer, the suggestions), or None if it failed.
-    Nothing of it is shown while it is written."""
-    stream = None
+                plan: source_selection.Plan, wanted: str, retry: bool = True, extra_rule: str = "") -> str | None:
+    """ONE more answer with a stronger instruction (language: `retry`; numbers: `extra_rule`): the clean answer, or None
+    if it failed. Nothing of it is shown while it is written."""
     try:
         messages, _ = fit_messages(question, chunks, history, tr.english_query, non_english=tr.language != "english",
                                    kind=plan.kind, file_name=plan.files[0]["file_name"] if plan.single_document else None,
-                                   wanted=wanted, retry=True)
+                                   wanted=wanted, retry=retry, extra_rule=extra_rule)
+    except Exception as exc:
+        _log(f"[chat] WARNING: the regeneration failed: {exc}")
+        return None
+    return _hidden_answer(messages, llm_options())
+
+
+def _hidden_answer(messages: list[dict], options: dict) -> str | None:
+    stream = None
+    try:
         block = followups.BlockFilter()
-        stream = llm.chat_stream(messages, llm_options(), {})
+        stream = llm.chat_stream(messages, options, {})
         for text in stream:
             block.feed(text)
         block.finish()
         return block.text
     except Exception as exc:
-        _log(f"[chat] WARNING: the regeneration for the language failed: {exc}")
+        _log(f"[chat] WARNING: the regeneration failed: {exc}")
         return None
     finally:
         close = getattr(stream, "close", None)
@@ -314,6 +330,70 @@ def _regenerate(question: str, chunks: list[dict], history: list[dict], tr: tran
                 close()
             except Exception:
                 pass
+
+
+def number_rule(values: list[str]) -> str:
+    return PROMPT_PARTS["number-retry"].replace("{values}", "; ".join(values))
+
+
+def _gated(gate: number_guard.Gate, text: str) -> Iterator[dict]:
+    out = gate.feed(text)
+    if out:
+        yield {"type": "token", "text": out}
+
+
+def _gate_end(gate: number_guard.Gate) -> Iterator[dict]:
+    out = gate.finish()
+    if out:
+        yield {"type": "token", "text": out}
+
+
+def _settle(clean: str, facts: number_guard.Sources, wanted: str, not_found: str, regenerate) -> Iterator[dict]:
+    """The number check of a finished answer (yields the record; returns the outcome)."""
+    bad = number_guard.bad_sentences(clean, facts)
+    if bad:      # recorded at once, so it is saved even when the user presses Stop while the answer is written again
+        yield {"type": "number_check", "record": {"unsupported": number_guard.labels([v for _, f in bad for v in f]),
+                                                  "action": "stopped"}}
+    outcome = number_guard.settle(clean, facts, wanted, not_found, regenerate, _log)
+    if outcome.record:
+        yield {"type": "number_check", "record": outcome.record}
+    return outcome
+
+
+def _task_answer(question: str, plan: source_selection.Plan, note: str) -> Iterator[dict]:
+    """A whole-document task for the selected document(s), with the same number check as every other answer."""
+    wanted = language.wanted(translate.detect_language(question))
+    answer, changed = note, False
+    for position, doc in enumerate(plan.files):
+        if len(plan.files) > 1:        # several documents: one part per document, with a heading
+            heading = ("\n\n" if position else "") + f"## {doc['file_name']}\n\n"
+            answer += heading
+            yield {"type": "token", "text": heading}
+        facts = number_guard.Sources([number_guard.Passage(doc["file_name"], page, text)
+                                      for page, text in docqa.document_pages(doc["doc_id"])], question)
+        gate = number_guard.Gate(facts)
+        text, final_messages = "", None
+        for event in docqa.run(plan.task, doc["doc_id"], doc["file_name"], question):
+            if event["type"] == "final_prompt":
+                final_messages = event["messages"]
+            elif event["type"] == "token":
+                text += event["text"]
+                yield from _gated(gate, event["text"])
+            else:
+                yield event
+        yield from _gate_end(gate)
+
+        def again(values: list[str], messages=final_messages) -> str | None:
+            if messages is None:
+                return None
+            last = {**messages[-1], "content": messages[-1]["content"] + "\n\n" + number_rule(values)}
+            return _hidden_answer([*messages[:-1], last], docqa.options())
+
+        outcome = yield from _settle(text, facts, wanted, plan.not_found_in(wanted == language.URDU), again)
+        answer += outcome.text
+        changed = changed or outcome.changed or gate.blocked
+    if changed:
+        yield {"type": "final_answer", "text": answer}
 
 
 def stream_answer(
@@ -363,11 +443,7 @@ def stream_answer(
     if plan.task:
         yield {"type": "sources", "sources": [_whole_document_source(d) for d in plan.files]}
         try:
-            for position, doc in enumerate(plan.files):
-                if len(plan.files) > 1:        # several documents: one part per document, with a heading
-                    yield {"type": "token", "text": ("\n\n" if position else "") + f"## {doc['file_name']}\n\n"}
-                for event in docqa.run(plan.task, doc["doc_id"], doc["file_name"], question):
-                    yield event
+            yield from _task_answer(question, plan, note)
             _log(f"[chat] whole-document {plan.task} finished after {time.perf_counter() - asked_at:.1f} s")
             yield {"type": "done"}
         except GeneratorExit:
@@ -431,6 +507,9 @@ def stream_answer(
     yield {"type": "sources", "sources": [_source(c) for c in chunks]}
     stream = None
     block = followups.BlockFilter()      # hides the <followups> block from the user
+    facts = number_guard.Sources([number_guard.Passage(c["file_name"], c["page_number"], c["chunk_text"]) for c in chunks],
+                                 question, tr.english_query)
+    gate = number_guard.Gate(facts)      # a sentence with a number is shown only when the sources say it
     llm_started = time.perf_counter()
     first_word_at: float | None = None
     _log(f"[chat] chat model: {settings.chat_model} | thinking: {llm.think_label()} "
@@ -445,7 +524,7 @@ def stream_answer(
                      f"(model thinking + prompt: {first_word_at - llm_started:.1f} s)")
             visible = block.feed(text)
             if visible:
-                yield {"type": "token", "text": visible}
+                yield from _gated(gate, visible)
         finished_at = time.perf_counter()
         _log(f"[chat] answer finished | model {settings.chat_model} | thinking {llm.think_label()} "
              f"| prompt tokens {usage.get('prompt_tokens', 'unknown')} "
@@ -453,7 +532,8 @@ def stream_answer(
              f"| total {finished_at - asked_at:.1f} s")
         tail = block.finish()
         if tail:
-            yield {"type": "token", "text": tail}
+            yield from _gated(gate, tail)
+        yield from _gate_end(gate)
         clean = block.text
         # Safety net: the finished answer must be in the language of the question. A mismatch is regenerated ONCE with a
         # stronger instruction (never in a loop); the browser then replaces the streamed text with the new answer.
@@ -469,8 +549,13 @@ def stream_answer(
             else:
                 _log("[chat] the regenerated answer has the right language: it replaces the first one")
                 clean, replaced = again, True
-        if replaced:
-            yield {"type": "final_answer", "text": clean}
+        history_sent = history or []
+        outcome = yield from _settle(
+            clean, facts, wanted, plan.not_found_in(wanted == language.URDU),
+            lambda values: _regenerate(question, chunks, history_sent, tr, plan, wanted, retry=False, extra_rule=number_rule(values)))
+        clean = outcome.text
+        if replaced or outcome.changed or gate.blocked:
+            yield {"type": "final_answer", "text": note + clean}
         yield {"type": "done"}              # the answer is complete: it is saved and the Stop button goes off NOW
         # The suggestions come afterwards, from their own short call (a little randomness, the passages of this answer, never a
         # repeat of one already shown in the chat). A "not found" answer gets none. A failure here changes nothing else.

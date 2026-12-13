@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 
-from backend.features.chat import scopes
+from backend.features.chat import language, scopes
 
 DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
 _MARKS = re.compile("[ً-ٰٟـۖ-ۭ]")
@@ -142,7 +142,6 @@ def arabic_share(text: str) -> float:
     return sum(1 for c in letters if _ARABIC.match(c)) / len(letters) if letters else 0.0
 
 
-URDU_MIN = 0.5      # an Urdu question: at least half of the letters in Urdu script (technical terms stay English)
 ENGLISH_MAX = 0.1   # an English question: almost no Arabic script
 
 
@@ -161,7 +160,7 @@ def check_language(question_lang: str, answer: str, answer_language: str = "same
         return {"ok": share <= ENGLISH_MAX, "share": share, "note": f"{names} question: English answer expected (ANSWER_LANGUAGE=english)"}
     if question_lang in ("ur", "mixed"):
         label = "Urdu" if question_lang == "ur" else "mixed (Urdu script with English terms)"
-        return {"ok": share >= URDU_MIN, "share": share, "note": f"{label} question: mainly Urdu script expected"}
+        return {"ok": language.is_urdu(answer), "share": share, "note": f"{label} question: mainly Urdu script expected"}
     return {"ok": share <= ENGLISH_MAX, "share": share, "note": "English question: English expected"}
 
 

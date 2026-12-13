@@ -83,11 +83,13 @@ def source_references(sources: list[dict]) -> list[dict]:
 
 def save_turn_ids(session_id: int, question: str, asked_at: datetime, answer: str, search_query: str | None,
                   sources: list[dict], followups: list[str], answer_found: bool, model: str,
-                  search_in: dict | None = None, search_used: str | None = None) -> tuple[int, int | None]:
+                  search_in: dict | None = None, search_used: str | None = None,
+                  number_check: dict | None = None) -> tuple[int, int | None]:
     """Save the question and (if there is any text) the cleaned answer: no thinking text, no followups block.
     `search_query` (the English meaning of an Urdu / mixed question) goes with the question and is shown to the user.
     `search_used` (what the search really received, e.g. the rewritten follow-up) goes with the ANSWER and is never shown
     to normal users; the review of a thumbs-down answer can read it.
+    `number_check` (a number mismatch of the answer, features/chat/number_guard.py) is stored with the answer the same way.
     Returns (the id of the saved question (the audit log refers to it), the id of the saved answer or None)."""
     chats = storage().chats
     question_id = chats.add_message(session_id, "user", question, asked_at, search_query=search_query,
@@ -97,6 +99,11 @@ def save_turn_ids(session_id: int, question: str, asked_at: datetime, answer: st
         answer_id = chats.add_message(session_id, "assistant", answer, utcnow(), used_sources=source_references(sources),
                                       other_sources=[], followups=followups or None, answer_found=answer_found, model=model,
                                       search_in=search_in, search_query=search_used)
+        if number_check:
+            try:
+                chats.set_number_check(session_id, answer_id, number_check)
+            except Exception as exc:          # e.g. sql/postgres/13_number_check.sql was not run yet: the chat is saved anyway
+                print(f"[chat] WARNING: the number check could not be saved: {exc}", flush=True)
     return question_id, answer_id
 
 

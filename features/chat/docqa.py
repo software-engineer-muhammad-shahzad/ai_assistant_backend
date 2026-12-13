@@ -104,8 +104,9 @@ def split_parts(pages: list[tuple[int | None, str]], max_chars: int) -> list[lis
     return parts
 
 
-def _options() -> dict:
-    return {"temperature": 0.1}          # the context window is CHAT_NUM_CTX (core/llm.py)
+def options() -> dict:
+    """Temperature 0 and the fixed seed, as for every answer. The context window is CHAT_NUM_CTX (core/llm.py)."""
+    return {"temperature": settings.answer_temperature, "seed": settings.answer_seed}
 
 
 def _limit() -> int:
@@ -130,13 +131,13 @@ def _note(part: list[tuple[int | None, str]], index: int, count: int, task: str,
     text = "\n\n".join(_block(p, t) for p, t in part)
     messages = _ask(MAP_RULES[task], f"Part {index} of {count} of “{file_name}”:\n\n{text}", question)
     if _fits(messages):
-        return [llm.chat_text(messages, _options()).strip()]
+        return [llm.chat_text(messages, options()).strip()]
     size = sum(len(t) for _, t in part)
     if size <= 200:
         budget.warn("a document part was shortened to fit")
         text = budget.clip_text(text, max(32, _limit() - budget.estimate_messages(_ask(MAP_RULES[task], "", question)) - 40))
         return [llm.chat_text(_ask(MAP_RULES[task], f"Part {index} of {count} of “{file_name}”:\n\n{text}", question),
-                              _options()).strip()]
+                              options()).strip()]
     budget.warn("a document part was too big and was split in two")
     notes: list[str] = []
     for smaller in split_parts(part, max(100, size // 2)):
@@ -162,7 +163,7 @@ def _reduce(notes: list[str], task: str, file_name: str, question: str) -> str:
             groups[-1].append(note)
         if len(groups) == len(notes):                 # not one pair fits: stop, the clip below keeps the call small
             break
-        notes = [llm.chat_text(messages(g), _options()).strip() if len(g) > 1 else g[0] for g in groups]
+        notes = [llm.chat_text(messages(g), options()).strip() if len(g) > 1 else g[0] for g in groups]
     return joined(notes)
 
 
@@ -208,5 +209,6 @@ def run(task: str, doc_id: int, file_name: str, question: str) -> Iterator[dict]
 
 
 def _stream(messages: list[dict]) -> Iterator[dict]:
-    for text in llm.chat_stream(messages, _options()):
+    yield {"type": "final_prompt", "messages": messages}     # internal: to write the answer again after a number mismatch
+    for text in llm.chat_stream(messages, options()):
         yield {"type": "token", "text": text}

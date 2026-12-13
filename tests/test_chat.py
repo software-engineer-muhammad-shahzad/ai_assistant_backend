@@ -55,7 +55,7 @@ def test_the_model_gets_the_numbered_context_and_the_question(docs, fake_llm):
     assert "Answer only what was asked" in system and "such as the cause of an incident" in system      # the A2 rule
     assert "[1] near_miss.txt, page 1" in user and "Corrective action" in user and f"Question: {QUESTION}" in user
     assert "other.txt" not in user                                                    # only the chunks that were chosen
-    assert call["stream"] is True and call["options"]["temperature"] == 0.2 and call["options"]["num_ctx"] == settings.chat_num_ctx
+    assert call["stream"] is True and call["options"]["temperature"] == 0 and call["options"]["seed"] == 42 and call["options"]["num_ctx"] == settings.chat_num_ctx
     assert call["think"] is None                                                      # a normal model is not sent `think`
 
 

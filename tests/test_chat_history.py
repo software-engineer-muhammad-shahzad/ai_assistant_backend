@@ -107,14 +107,14 @@ def test_the_history_comes_from_the_saved_messages_not_from_the_browser(user_cli
 
 
 def test_only_the_last_six_saved_messages_are_sent(user_client, docs, fake_llm):
-    fake_llm.say(*[f"answer {i}" for i in range(5)], "last")
+    fake_llm.say(*[f"answer {c}" for c in "abcde"], "last")    # no digits: the number check would rewrite them
     sid = session_of(ask(user_client, "near miss corrective action question 0"))
     for i in range(1, 5):
         ask(user_client, f"near miss corrective action question {i}", sid)
     ask(user_client, "near miss corrective action final", sid)
     middle = fake_llm.calls[-1]["messages"][1:-1]                                     # between the system message and the question
     assert len(middle) == chat_history.HISTORY_MESSAGES == 6
-    assert middle[-1]["content"] == "answer 4" and "near miss corrective action question 0" not in str(middle)
+    assert middle[-1]["content"] == "answer e" and "near miss corrective action question 0" not in str(middle)
 
 
 # ------------------------------------------------------------------ the list, open, rename, delete
