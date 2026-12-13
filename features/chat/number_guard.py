@@ -7,7 +7,8 @@ While the answer streams
 Then
     1. the answer is written ONCE more with a strict instruction that names the unsupported value(s);
     2. if that is still not supported, every affected sentence is replaced by the exact sentence of the source (with its
-       file and page), or removed when no source sentence fits.
+       file and page), or removed when no source sentence fits. Only readable prose is quoted: when the fitting source text
+       is a table / spreadsheet row, the sentence is dropped and one short line says the value is not stated.
 Every mismatch is logged ("NUMBER MISMATCH") and returned as a record that is saved with the message.
 """
 from __future__ import annotations
@@ -124,6 +125,23 @@ def bad_sentences(answer: str, sources: Sources) -> list[tuple[str, list[numbers
     return [(s, bad) for s in numbers.split_sentences(answer) if (bad := sources.unsupported(s))]
 
 
+def readable(text: str) -> bool:
+    """Is a source text a sentence a person can read, not a table / spreadsheet row or a list of values?"""
+    if "|" in text or "\t" in text or re.search(r"\d\d:\d\d:\d\d", text):
+        return False
+    tokens = text.split()
+    words = [t for t in tokens if any(c.isalpha() for c in t) and not any(c.isdigit() for c in t)]
+    return len(words) >= 3 and len(words) >= 0.6 * len(tokens)
+
+
+# said once when a sentence is dropped because its source is a table: (a date, any other value)
+NOT_STATED = {
+    language.URDU: ("(درست تاریخ دستاویزات میں درج نہیں ہے؛ حوالہ دیکھیں۔)",
+                    "(درست مقدار دستاویزات میں درج نہیں ہے؛ حوالہ دیکھیں۔)"),
+    language.ENGLISH: ("(The exact date is not stated in the documents; see the source.)",
+                       "(The exact value is not stated in the documents; see the source.)"),
+}
+
 INTRO = {language.URDU: "دستاویز میں لکھا ہے:", language.ENGLISH: "The document says:"}
 
 
@@ -133,6 +151,7 @@ def repair(answer: str, sources: Sources, wanted: str, not_found: str) -> tuple[
     out: list[str] = []
     after_table: list[str] = []
     used: set[str] = set()
+    noted = False
     replaced = removed = 0
     for sentence in numbers.split_sentences(answer):
         bad = sources.unsupported(sentence)
@@ -142,6 +161,19 @@ def repair(answer: str, sources: Sources, wanted: str, not_found: str) -> tuple[
         found = sources.best_sentence(sentence, bad)
         if found is None:
             removed += 1
+            continue
+        if not readable(found[0]):              # a table row is not quoted: drop the sentence and say so, once
+            removed += 1
+            if not noted:
+                noted = True
+                date_note, value_note = NOT_STATED.get(wanted, NOT_STATED[language.ENGLISH])
+                line = (date_note if all(v.kind == "date" for v in bad) else value_note) + "\n"
+                if sentence.lstrip().startswith("|"):
+                    after_table.append(line)
+                else:
+                    if out and not out[-1].endswith("\n"):
+                        out[-1] = out[-1].rstrip() + "\n"
+                    out.append(line)
             continue
         replaced += 1
         text, passage = found

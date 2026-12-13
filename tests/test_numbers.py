@@ -146,6 +146,28 @@ def test_the_unsupported_sentence_is_replaced_by_the_source_sentence():
     assert "“Flush eyes with water for at least fifteen minutes.” (safety_handbook.pdf, page 10)" in text
 
 
+ROW = "A-2014 | Rizwan Hussain | Maintenance | 2025-08-04 00:00:00 | 2025-12-12 00:00:00"
+
+
+@pytest.mark.parametrize("wanted, note", [
+    (language.ENGLISH, "(The exact date is not stated in the documents; see the source.)"),
+    (language.URDU, "(درست تاریخ دستاویزات میں درج نہیں ہے؛ حوالہ دیکھیں۔)"),
+])
+def test_a_table_row_is_never_quoted_the_sentence_is_dropped_with_one_line(wanted, note):
+    sources = number_guard.Sources([number_guard.Passage("training_matrix.xlsx", 2, ROW)], "Is Rizwan Hussain's training valid?")
+    answer_text = ("Completed on 2025-08-04.\nRizwan Hussain's training expired on 2026-08-03.\n"
+                   "Rizwan Hussain's training ran out on 2026-02-03.\nIt is EXPIRED.")
+    text, replaced, removed = number_guard.repair(answer_text, sources, wanted, "nf")
+    assert text == f"Completed on 2025-08-04.\n{note}\nIt is EXPIRED." and (replaced, removed) == (0, 2)
+    assert "|" not in text
+
+
+def test_only_prose_is_readable():
+    assert number_guard.readable("Flush eyes with water for at least fifteen minutes.")
+    assert not number_guard.readable(ROW)
+    assert not number_guard.readable("Toluene 108-88-3 170 litres 200 OK 2027-11-02")
+
+
 def test_a_sentence_with_no_fitting_source_is_removed():
     sources = number_guard.Sources([EYE_PAGE], "eyes")
     assert number_guard.repair("Wear 4 helmets.", sources, language.ENGLISH, "nf") == ("nf", 0, 1)
